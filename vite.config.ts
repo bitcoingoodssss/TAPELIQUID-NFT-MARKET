@@ -142,6 +142,61 @@ function authPopupPlugin(): Plugin {
   };
 }
 
+function dropArtDevPlugin(): Plugin {
+  return {
+    name: "drop-art-dev",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url ?? "";
+        const pathOnly = rawUrl.split("?", 1)[0] ?? "";
+        if (pathOnly !== "/api/a" && !pathOnly.startsWith("/api/a/")) {
+          next();
+          return;
+        }
+        try {
+          const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "127.0.0.1:8080");
+          const proto = String(req.headers["x-forwarded-proto"] ?? "http");
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(req.headers)) {
+            if (value === undefined) continue;
+            if (Array.isArray(value)) for (const item of value) headers.append(key, item);
+            else headers.set(key, value);
+          }
+          const method = (req.method ?? "GET").toUpperCase();
+          const request = new Request(`${proto}://${host}${rawUrl}`, {
+            method,
+            headers,
+            body: method === "GET" || method === "HEAD" ? undefined : Buffer.concat(chunks),
+          });
+          const mod = (await server.ssrLoadModule("/src/lib/drop-art-http.ts")) as {
+            serveDropArt: (input: Request) => Promise<Response | null>;
+          };
+          const response = await mod.serveDropArt(request);
+          if (!response) {
+            next();
+            return;
+          }
+          res.statusCode = response.status;
+          response.headers.forEach((value, key) => {
+            res.setHeader(key, value);
+          });
+          res.end(Buffer.from(await response.arrayBuffer()));
+        } catch (err) {
+          console.error("[drop-art]", err);
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader("content-type", "text/plain; charset=utf-8");
+            res.end("art failed");
+          }
+        }
+      });
+    },
+  };
+}
+
 // `0.0.0.0:8080` is the live-preview contract — don't change host/port.
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
@@ -161,6 +216,7 @@ export default defineConfig(({ command, isPreview }) => ({
     pgliteBootstrapPlugin(),
     // Before tanstackStart so /auth/popup never falls through to the SPA.
     authPopupPlugin(),
+    dropArtDevPlugin(),
     // Dev-only /__app-env, read by scripts/check-auth-invariant.mjs.
     appEnvPlugin(),
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.

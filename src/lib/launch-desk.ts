@@ -293,19 +293,72 @@ export function bootLaunch(host: HTMLElement): () => void {
       open(id);
     }, opt);
   });
+  let uploadFiles: File[] = [];
+  let uploadUrls: string[] = [];
+  let artSlug = "";
+  let artSecret = "";
+  const hex = (size: number) => {
+    const raw = new Uint8Array(size);
+    crypto.getRandomValues(raw);
+    return [...raw].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const toB64 = (bytes: Uint8Array) => {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  };
+  const jpegBytes = async (file: File) => {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("img");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    let quality = 0.82;
+    let blob: Blob | null = null;
+    for (let i = 0; i < 4; i += 1) {
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (blob && blob.size <= 180_000) break;
+      quality -= 0.18;
+    }
+    if (!blob || blob.size > 180_000) throw new Error("img");
+    return new Uint8Array(await blob.arrayBuffer());
+  };
+  const publishDropArt = async (title: string, symbol: string) => {
+    if (!artSlug) {
+      artSlug = hex(8);
+      artSecret = hex(16);
+    }
+    const images = [];
+    for (let i = 0; i < uploadFiles.length; i += 1) {
+      const file = uploadFiles[i];
+      if (!file) continue;
+      images.push({ id: i + 1, b64: toB64(await jpegBytes(file)) });
+    }
+    if (!images.length) throw new Error("img");
+    const res = await fetch("/api/a", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slug: artSlug, secret: artSecret, title, symbol, images }),
+    });
+    if (!res.ok) throw new Error("img");
+    const saved = `${window.location.origin}/api/a/${artSlug}/`;
+    if (new TextEncoder().encode(saved).length > 128) throw new Error("uri");
+    return saved;
+  };
   host.querySelector("#launch-create")?.addEventListener("click", () => void (async () => {
     const note = host.querySelector("#launch-create-msg");
     const button = host.querySelector<HTMLButtonElement>("#launch-create");
     if (!button || button.disabled) return;
     button.disabled = true;
-    if (note) note.textContent = "等钱包确认。创建会付进金库的 OKB，并授权 1 TAPE。";
+    const say = (text: string) => {
+      if (note) note.textContent = text;
+    };
+    const bytes = (value: string) => new TextEncoder().encode(value).length;
     try {
-      if (!getProvider()) {
-        showSheet(true);
-        if (note) note.textContent = "先连接钱包，再创建。";
-        return;
-      }
-      const from = await connectXLayer();
       const name = host.querySelector<HTMLInputElement>("#launch-name")?.value.trim() ?? "";
       const symbol = host.querySelector<HTMLInputElement>("#launch-symbol")?.value.trim() ?? "";
       const supply = Number(host.querySelector<HTMLInputElement>("#launch-supply")?.value ?? "");
@@ -313,43 +366,113 @@ export function bootLaunch(host: HTMLElement): () => void {
       const mult = Number(host.querySelector<HTMLInputElement>("#launch-mult")?.value ?? "");
       const quote = host.querySelector<HTMLButtonElement>("#launch-quote .on")?.dataset.quote;
       const mode = quote === "okb" ? 2 : quote === "bem" ? 3 : 1;
-      if (!name || name.length > 32 || !symbol || symbol.length > 16) throw new Error("name");
+      let base = host.querySelector<HTMLInputElement>("#launch-uri")?.value.trim() ?? "";
+      if (!name || !symbol) throw new Error("blank");
+      if (name === "电路朋克" || name.toLowerCase() === "circuit punk") throw new Error("punk");
+      if (bytes(name) > 32 || bytes(symbol) > 16) throw new Error("name");
       if (!Number.isInteger(supply) || supply < 1 || supply > 100_000) throw new Error("supply");
       if (!Number.isInteger(reserve) || reserve < 0 || reserve > supply) throw new Error("supply");
       if (!Number.isInteger(mult) || mult < 1 || mult > 1_000_000) throw new Error("mult");
-      let base = "";
-      if (name === "电路朋克") {
-        if (previewPathPrefix(window.location.hostname, window.location.pathname)) throw new Error("preview");
-        base = `${window.location.origin}/api/circuit-punk/`;
-        if (base.length > 128) throw new Error("uri");
+      if (!uploadFiles.length && base && (!base.startsWith("https://") || bytes(base) > 128)) throw new Error("uri");
+      if (uploadFiles.length > supply) throw new Error("many");
+      if (uploadFiles.length) {
+        say(uploadFiles.length === 1 ? "正在把这张图存成整套的图片。" : "正在把上传的图按编号存好。");
+        base = await publishDropArt(name, symbol);
       }
+      if (!getProvider()) {
+        showSheet(true);
+        say("先连接钱包，再创建。");
+        return;
+      }
+      const from = await connectXLayer();
+      say("正在核对 OKB、TAPE 和 BEM。");
       const xl = createPublicClient({ transport: http("https://rpc.xlayer.tech") });
-      const seedAbi = parseAbi(["function okbSeed() view returns (uint256)", "function allowance(address,address) view returns (uint256)", "function approve(address,uint256) returns (bool)"]);
+      const seedAbi = parseAbi([
+        "function okbSeed() view returns (uint256)",
+        "function allowance(address,address) view returns (uint256)",
+        "function balanceOf(address) view returns (uint256)",
+        "function approve(address,uint256) returns (bool)",
+      ]);
       const seed = await xl.readContract({ address: FACTORY, abi: seedAbi, functionName: "okbSeed" });
       const value = mode === 2 ? seed + 10n ** 16n : seed;
+      const [okb, tape, bem] = await Promise.all([
+        xl.getBalance({ address: from as `0x${string}` }),
+        xl.readContract({ address: TAPE_TOKEN, abi: seedAbi, functionName: "balanceOf", args: [from as `0x${string}`] }),
+        mode === 2
+          ? Promise.resolve(0n)
+          : xl.readContract({ address: TAPE_BEM, abi: seedAbi, functionName: "balanceOf", args: [from as `0x${string}`] }),
+      ]);
+      if (okb < value + 2_000_000_000_000_000n) throw new Error("okb");
+      if (tape < 100_000_000n) throw new Error("tape");
+      if (mode !== 2 && bem < 1_000_000n) throw new Error("bem");
       const allow = async (token: `0x${string}`, need: bigint) => {
         const current = await xl.readContract({ address: token, abi: seedAbi, functionName: "allowance", args: [from as `0x${string}`, FACTORY] });
         if (current >= need) return;
-        if (current > 0n) {
-          const zero = encodeFunctionData({ abi: seedAbi, functionName: "approve", args: [FACTORY, 0n] });
-          const zeroHash = (await getProvider()?.request({ method: "eth_sendTransaction", params: [{ from, to: token, data: zero, value: "0x0", chainId: "0xc4" }] })) as string;
-          await xl.waitForTransactionReceipt({ hash: zeroHash as `0x${string}`, timeout: 90_000 });
+        const sendApprove = async (amount: bigint) => {
+          const data = encodeFunctionData({ abi: seedAbi, functionName: "approve", args: [FACTORY, amount] });
+          const sent = await getProvider()?.request({
+            method: "eth_sendTransaction",
+            params: [{ from, to: token, data, value: "0x0", chainId: "0xc4" }],
+          });
+          const hash = typeof sent === "string" ? sent : String((sent as { hash?: string } | null)?.hash ?? "");
+          if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("nowallet");
+          const mined = await xl.waitForTransactionReceipt({ hash: hash as `0x${string}`, timeout: 90_000 });
+          if (mined.status !== "success") throw new Error("revert");
+        };
+        if (current > 0n) await sendApprove(0n);
+        await sendApprove(need);
+        let seen = await xl.readContract({ address: token, abi: seedAbi, functionName: "allowance", args: [from as `0x${string}`, FACTORY] });
+        if (seen < need) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+          seen = await xl.readContract({ address: token, abi: seedAbi, functionName: "allowance", args: [from as `0x${string}`, FACTORY] });
         }
-        const data = encodeFunctionData({ abi: seedAbi, functionName: "approve", args: [FACTORY, need] });
-        const hash = (await getProvider()?.request({ method: "eth_sendTransaction", params: [{ from, to: token, data, value: "0x0", chainId: "0xc4" }] })) as string;
-        await xl.waitForTransactionReceipt({ hash: hash as `0x${string}`, timeout: 90_000 });
+        if (seen < need) throw new Error("allow");
       };
-      if (note) note.textContent = "先授权代币，再签创建。取消任何一步都等于没创建。";
+      say("先授权代币，再签创建。取消任何一步都等于没创建。");
       await allow(TAPE_TOKEN, 100_000_000n);
       if (mode !== 2) await allow(TAPE_BEM, 1_000_000n);
       const data = factoryCreateData(mode, mult, supply, reserve, name, symbol, base);
-      const hash = (await getProvider()?.request({
-        method: "eth_sendTransaction",
-        params: [{ from, to: FACTORY, data, value: `0x${value.toString(16)}`, chainId: "0xc4" }],
-      })) as string;
-      if (note) note.textContent = `已提交 ${hash.slice(0, 10)}… 等项目地址。`;
+      try {
+        await xl.call({
+          account: from as `0x${string}`,
+          to: FACTORY,
+          data,
+          value,
+          gas: 8_000_000n,
+        });
+      } catch {
+        throw new Error("sim");
+      }
+      const tx: Record<string, string> = {
+        from,
+        to: FACTORY,
+        data,
+        value: `0x${value.toString(16)}`,
+        chainId: "0xc4",
+      };
+      try {
+        const estimated = await getProvider()?.request({ method: "eth_estimateGas", params: [tx] });
+        const gas = (BigInt(String(estimated)) * 130n) / 100n + 80_000n;
+        tx.gas = `0x${(gas > 8_000_000n ? 8_000_000n : gas).toString(16)}`;
+      } catch {
+        tx.gas = "0x7a1200";
+      }
+      say("在钱包里确认创建。大约要 400 万 gas。");
+      let sent: unknown;
+      try {
+        sent = await getProvider()?.request({ method: "eth_sendTransaction", params: [tx] });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error ?? "");
+        if (!/gas|intrinsic/i.test(reason)) throw error;
+        delete tx.gas;
+        sent = await getProvider()?.request({ method: "eth_sendTransaction", params: [tx] });
+      }
+      const hash = typeof sent === "string" ? sent : String((sent as { hash?: string } | null)?.hash ?? "");
+      if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("nowallet");
+      say(`已提交 ${hash.slice(0, 10)}… 等项目地址。`);
       showLink("#factory-link", txUrl(hash), "查看这笔创建");
       const receipt = await xl.waitForTransactionReceipt({ hash: hash as `0x${string}`, timeout: 120_000 });
+      if (receipt.status !== "success") throw new Error("revert");
       const born = receipt.logs.flatMap((log) => {
         try {
           const decoded = decodeEventLog({ abi: createAbi, data: log.data, topics: log.topics });
@@ -358,18 +481,24 @@ export function bootLaunch(host: HTMLElement): () => void {
           return [];
         }
       })[0];
-      if (note) note.textContent = born ? `项目已创建 ${born}` : `创建已上链 ${hash.slice(0, 10)}…`;
+      say(born ? `项目已创建 ${born}` : `创建已上链 ${hash.slice(0, 10)}…`);
       if (born) showLink("#factory-link", `https://www.oklink.com/x-layer/evm/address/${born}`, "打开这个项目");
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error ?? "");
-      if (note) {
-        note.textContent = text === "name" ? "名称最多 32 字，符号最多 16 字。"
-          : text === "supply" ? "总量 1 到 100000，预留不能超过总量。"
-          : text === "mult" ? "倍数要是 1 到 1000000 的整数。"
-          : text === "uri" ? "图片地址超过 128 个字，合约装不下。换更短的正式网址再创建。"
-          : text === "preview" ? "现在是预览网址。发布之后用正式网址再点创建，不然图片会跟着预览失效。"
-          : deskError(error);
-      }
+      say(text === "blank" ? "先写名称和符号。"
+        : text === "punk" ? "电路朋克已经在链上，不能再创建一次。换一个名称。"
+        : text === "name" ? "名称最多 32 字节，符号最多 16 字节。一个汉字算 3 字节，名称大约 10 个汉字，符号大约 5 个。"
+        : text === "supply" ? "总量 1 到 100000，预留不能超过总量。"
+        : text === "mult" ? "倍数要是 1 到 1000000 的整数。"
+        : text === "uri" ? "图片前缀要以 https:// 开头，并且不超过 128 字节。留空也可以创建。"
+        : text === "many" ? "图片张数不能超过总量。"
+        : text === "img" ? "图片没有存上，这次没有创建。"
+        : text === "okb" ? "OKB 不够。创建要付 0.026 OKB 进金库，只用 OKB 时再加 0.01，另外留一点 gas。"
+        : text === "tape" ? "TAPE 不够 1 枚。创建会销毁 1 TAPE。"
+        : text === "bem" ? "BEM 不够 0.01。创建会把 0.01 BEM 锁进这个项目。"
+        : text === "allow" ? "授权还没在节点上生效。等几秒再点创建。"
+        : text === "sim" ? "链上预演没通过，没有发出创建。缩短名称或符号后再试。汉字一个算 3 字节。"
+        : deskError(error));
     } finally {
       button.disabled = false;
     }
@@ -520,17 +649,24 @@ export function bootLaunch(host: HTMLElement): () => void {
   const paintBase = () => {
     const note = host.querySelector("#launch-base");
     if (!note) return;
-    if (!circuitOn()) {
-      note.textContent = "改了名称就对不上已部署的这一套。图片地址留空，链上没有图。";
+    const name = host.querySelector<HTMLInputElement>("#launch-name")?.value.trim() ?? "";
+    const symbol = host.querySelector<HTMLInputElement>("#launch-symbol")?.value.trim() ?? "";
+    const uri = host.querySelector<HTMLInputElement>("#launch-uri")?.value.trim() ?? "";
+    const size = (value: string) => new TextEncoder().encode(value).length;
+    if (name === "电路朋克" || name.toLowerCase() === "circuit punk") {
+      note.textContent = "电路朋克已经在链上。换一个名称再创建。";
       return;
     }
-    const preview = previewPathPrefix(window.location.hostname, window.location.pathname);
-    const base = `${window.location.origin}/api/circuit-punk/`;
-    note.textContent = preview
-      ? "样张可以看。创建要等站点发布，在正式网址上签。预览网址写进合约后图片会失效。"
-      : base.length > 128
-        ? `图片地址有 ${base.length} 字，合约最多 128，这次写不进去。`
-        : `创建后图片地址写死为 ${base}。公开铸造 1 TAPE + 0.001 BEM。预留 7000 张要一笔领一张。`;
+    const nameBytes = size(name);
+    const symbolBytes = size(symbol);
+    const uriBytes = size(uri);
+    if ((name && nameBytes > 32) || (symbol && symbolBytes > 16) || uriBytes > 128) {
+      note.textContent = `名称 ${nameBytes}/32 字节，符号 ${symbolBytes}/16 字节，图片前缀 ${uriBytes}/128 字节。汉字一个算 3。`;
+      return;
+    }
+    note.textContent = uploadFiles.length
+      ? (uploadFiles.length === 1 ? "这张上传的图会写成整套的图片。" : `上传的 ${uploadFiles.length} 张会写成 1 号起的图片。`)
+      : uri ? `图片前缀会写死为 ${uri}` : "没有上传图片时，图片前缀留空就没有图。";
   };
   async function paintCircuitPunks() {
     if (!traitGrid || !traitSum) return;
@@ -578,12 +714,42 @@ export function bootLaunch(host: HTMLElement): () => void {
       traitSum.textContent = "样张没有读到。创建前这个站点要能打开图片。";
     }
   }
+  const paintUploaded = () => {
+    if (!traitGrid || !traitSum) return;
+    traitGrid.replaceChildren();
+    uploadFiles.forEach((file, index) => {
+      const card = document.createElement("div");
+      card.className = "trait-card shot";
+      const slot = document.createElement("div");
+      slot.className = "art-slot";
+      const img = document.createElement("img");
+      img.alt = file.name;
+      img.src = uploadUrls[index] ?? "";
+      slot.append(img);
+      const meta = document.createElement("div");
+      const title = document.createElement("b");
+      title.textContent = uploadFiles.length === 1 ? "整套都是这张图" : `#${index + 1}`;
+      meta.append(title);
+      card.append(slot, meta);
+      traitGrid.append(card);
+    });
+    traitGrid.classList.add("shots");
+    traitSum.textContent = uploadFiles.length === 1
+      ? "这一张就是整套 NFT 的图。"
+      : `这 ${uploadFiles.length} 张按顺序就是 1 到 ${uploadFiles.length} 号的图。`;
+  };
   const rollTraits = () => {
     if (!traitGrid || !traitSum) return;
     if (circuitOn()) {
       void paintCircuitPunks();
       return;
     }
+    if (uploadFiles.length) {
+      paintBase();
+      paintUploaded();
+      return;
+    }
+    traitGrid?.classList.remove("shots");
     const rollBtn = host.querySelector("#trait-roll");
     if (rollBtn) rollBtn.textContent = "批量生成属性";
     paintBase();
@@ -734,12 +900,13 @@ export function bootLaunch(host: HTMLElement): () => void {
     paintArtMode();
     rollTraits();
   }, opt);
+  host.querySelector("#launch-symbol")?.addEventListener("input", paintBase, opt);
+  host.querySelector("#launch-uri")?.addEventListener("input", paintBase, opt);
   rollTraits();
 
   type Shown = { id: number; gate: string; node: string; layer: number; pack: string; volt: string; die: string; rare: string };
   let artMode: "upload" | "key" | "platform" = "upload";
   let artStyle: "punk" | "real" = "punk";
-  let uploadUrls: string[] = [];
   let artBusy = false;
   const artMsg = host.querySelector("#art-msg");
   const artKey = host.querySelector<HTMLInputElement>("#art-key");
@@ -777,7 +944,7 @@ export function bootLaunch(host: HTMLElement): () => void {
     if (artGo) artGo.hidden = artMode === "upload";
     sayArt(
       artMode === "upload"
-        ? "上传的图按顺序套到预览上。不会拿去假充 AI 图。"
+        ? "上传后，这些图会变成 NFT 的图片。只传一张，整套都用它。"
         : artMode === "key"
           ? "用你的 Key 真出图，每次 4 张。Key 只留在这台浏览器。"
           : "平台默认真出图，每次 4 张，花的是站点额度。可选朋克或真实。",
@@ -813,10 +980,16 @@ export function bootLaunch(host: HTMLElement): () => void {
   artFiles?.addEventListener("change", () => {
     for (const url of uploadUrls) URL.revokeObjectURL(url);
     uploadUrls = [];
-    const files = [...(artFiles.files ?? [])].filter((file) => file.type.startsWith("image/") && file.size <= 8_000_000).slice(0, 12);
-    uploadUrls = files.map((file) => URL.createObjectURL(file));
-    applyImages();
-    sayArt(uploadUrls.length ? `已套上 ${uploadUrls.length} 张你上传的图。` : "没有读到可用的图片。");
+    uploadFiles = [...(artFiles.files ?? [])].filter((file) => file.type.startsWith("image/") && file.size <= 8_000_000).slice(0, 24);
+    uploadUrls = uploadFiles.map((file) => URL.createObjectURL(file));
+    artSlug = "";
+    artSecret = "";
+    if (uploadFiles.length) paintUploaded();
+    else rollTraits();
+    paintBase();
+    sayArt(uploadFiles.length
+      ? (uploadFiles.length === 1 ? "这张图就是整套 NFT 的图。" : `这 ${uploadFiles.length} 张就是 1 号起的图。`)
+      : "没有读到可用的图片。");
   }, opt);
   artGo?.addEventListener("click", () => {
     if (artBusy || !traitGrid) return;

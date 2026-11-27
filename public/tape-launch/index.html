@@ -1133,8 +1133,15 @@ td.right, th.right { text-align: right; }
 @media (max-width: 640px) { .forge-grid { grid-template-columns: 1fr; } }
 .trait-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; text-align: left; }
 .trait-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: var(--card); display: flex; gap: 8px; align-items: center; }
-.trait-card svg, .art-slot img { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; display: block; }
-.art-slot { width: 48px; height: 48px; flex-shrink: 0; }
+.trait-card svg { width: 48px; height: 48px; border-radius: 8px; flex-shrink: 0; display: block; }
+.art-slot { width: 96px; height: 96px; flex-shrink: 0; }
+.art-slot img { width: 96px; height: 96px; border-radius: 8px; object-fit: cover; display: block; }
+.trait-card.shot { flex-direction: column; align-items: stretch; padding: 0; overflow: hidden; }
+.trait-card.shot .art-slot { width: 100%; height: auto; }
+.trait-card.shot .art-slot img { width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 0; }
+.trait-card.shot b { display: block; padding: 8px 10px 10px; }
+.trait-grid.shots { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+.trait-grid.shots:has(.trait-card:only-child) { grid-template-columns: minmax(0, 280px); }
 .art-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .art-picks .fbtn { height: 32px; }
 .trait-card.punk { flex-direction: column; align-items: stretch; }
@@ -2389,8 +2396,8 @@ tbody tr:hover { background: var(--soft); }
         <form class="form" id="launch-form" onsubmit="return false">
           <h3 style="font-size:20px">另开一个项目</h3>
           <p class="hint" style="text-align:left">Circuit Punk 已经在 X Layer，合约 0xB5ac1dddc158a639D4499aad2d8F393989D4bD34。不要用这个名字再创建一次。</p>
-          <label>名称</label><input id="launch-name" maxlength="32" value="">
-          <label>符号</label><input id="launch-symbol" maxlength="16" value="">
+          <label>名称</label><input id="launch-name" maxlength="32" placeholder="最多约 10 个汉字" value="">
+          <label>符号</label><input id="launch-symbol" maxlength="16" placeholder="最多约 5 个汉字" value="">
           <label>总量</label><input id="launch-supply" value="10000" inputmode="numeric">
           <label>预留</label><input id="launch-reserve" value="7000" inputmode="numeric">
           <label>发射代币</label>
@@ -2416,7 +2423,7 @@ tbody tr:hover { background: var(--soft); }
           <input id="art-key" type="password" autocomplete="off" placeholder="图片接口的 Key，只留在这台浏览器" hidden>
           <input id="art-files" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
           <button class="buy ghost" id="art-go" type="button" hidden>生成这 4 张</button>
-          <p class="hint" id="art-msg">上传的图按顺序套到预览上。平台默认和自己的 Key 都是真出图，每次最多 4 张。</p>
+          <p class="hint" id="art-msg">上传的图会变成 NFT 的图片。只传一张，整套都用它。</p>
           <div class="trait-grid" id="trait-grid"></div>
           <details class="rules">
             <summary>铸造规则</summary>
@@ -2428,6 +2435,7 @@ tbody tr:hover { background: var(--soft); }
             <p>最后 30% 不是按天发。售罄满 90 天，并且连续 3 天都有不低于 2 倍、已经挂满 1 天的挂单，同时没有低于 2 倍的挂单，项目方一次领完。满 90 天之后连续 3 天做不到，这份钱永久不能领。之后任何人可以调用 tick：记成一天、烧掉当天那一份，或买下一张低于两倍的单，调用者拿这次支出的 5%，从当天九十分之一里出。当天预算用完就不再付。网页不保管私钥。账上的 BEM 或 TAPE 直接销毁；OKB 则一半买 BEM、一半买 TAPE，买到就销毁，直到花完。两倍看的是本合约挂单，不是同一笔交易里的现货价。别人若连续三天挂一张回购当天买不掉的低价单，这 30% 会被判负。</p>
             <p>本站二级成交收 0.2%。平台那一半给收费地址。TAPE、BEM 或 OKB 的另一半留在这个项目合约里，没有提取函数，也不在成交当中拿去买别的币。这份已部署的字节码不会把 TAPE 那一半转进销毁地址。OKX 和 tapeout.net 上的成交不经过这份合约。创建调用已部署的工厂，会扣进金库的 OKB。</p>
           </details>
+          <label>图片前缀</label><input id="launch-uri" maxlength="128" placeholder="https:// 开头，可留空" spellcheck="false" autocomplete="off">
           <p class="hint" id="launch-base"></p>
           <button class="buy" id="launch-create" style="margin-top:16px" type="button">创建</button>
           <p class="hint" id="launch-create-msg">Circuit Punk 不用再创建。这里只签一个新项目，私钥不会经过这个页面。</p>
