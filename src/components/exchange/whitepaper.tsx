@@ -66,6 +66,14 @@ const zhBody: Section[] = [
  ],
  },
  {
+ h: "NFT",
+ ps: [
+ "TapeCode-Test1 和 Circuit Punk 都在 X Layer。查编号时，持有人读这张合约。属性，以及成交、出价、转账、铸造，读欧易索引。欧易没记到的更早转账，这一页不补。时间可以打开欧易浏览器上的那笔交易。",
+ "TapeCode 在本站的挂单和出价走 Seaport 1.6。挂单把这一张给出，卖家收原生 OKB。出价先把 OKB 换成 WOKB 并授权给 Seaport。签名之后钱还在出价人的 WOKB 里，卖家接受才成交。取消出价只把 WOKB 授权改成 0，不增加 Seaport 计数，所以不会把这个地址别的挂单一并作废。自己的 NFT 不能给自己出价。挂单时必须是持有人。一笔最长 30 天。",
+ "欧易上的 TapeCode 挂单没有签名，不能在这一页吃。Circuit Punk 的买卖走它自己的合约，不走这本 Seaport。本站只保存已经验过的签名，最多 80 条。签名在链上仍可能有效，页面丢掉记录之后别人就看不到，要重新签名。",
+ ],
+ },
+ {
  h: "地址",
  ps: [
  "台费进该链多签。以前的池子和上一本永续仍进旧收费地址。活着的合约在下面的表。换下的本只平仓或只取款。",
@@ -122,6 +130,14 @@ const en: Section[] = [
  "The rebate is first come, first served. Nothing is reserved per user. The multisig queues a withdrawal and waits 24 hours.",
  "A perpetual task packet counts only a position opened after the packet, and that position can be claimed once. It must stay open for 5 minutes, then one transaction pays it. Each person waits 3 minutes, not the whole packet. The same counterparty can be paid only once. Each chain allows only the current code: BSC 0xbcf49f6ed15431bc60316cfd16381371ff651eb23d27e3244a69a40d12bd857a, X Layer 0x02f01c1b0db05a210053e4c1d8bb7b7509753a44ce09f0b95741becedb0d561d. The version with no 5-minute wait and the previous two-step version are revoked. Old packets are closed. The X Layer volunteer packet 0x1A0567219e796Df983Fe584d44E7245B69E72836 still holds 3 USDT0. The BSC volunteer packet 0x2F0E6F04E7ABeF8140f98c5d8cCDbdc47BA94cD2 still holds 0.06 BEM. The funder can take the rest back.",
  "There is no forced buyback or burn in a contract. Each month, half of that month's fees plus user mint income is used to buy TAPE and send it to the burn address. The month's transaction hash is the record. Official mints are not included.",
+ ],
+ },
+ {
+ h: "NFT",
+ ps: [
+ "TapeCode-Test1 and Circuit Punk are both on X Layer. A lookup reads the holder from that contract. Traits, sales, bids, transfers, and the mint come from the OKX index. A transfer OKX did not index is not invented here. The time opens that transaction on the OKX explorer.",
+ "A TapeCode listing or bid on this site settles through Seaport 1.6. A listing offers that one NFT, and the seller receives native OKB. A bid wraps OKB into WOKB and approves Seaport. After the signature, the money stays in the bidder's WOKB until the seller accepts. Canceling a bid sets the WOKB allowance to zero. It does not raise the Seaport counter, so the address's other listings stay valid. An owner cannot bid on their own NFT. A listing must come from the holder. An order lasts at most 30 days.",
+ "An OKX TapeCode listing has no signature here, so this page cannot fill it. Circuit Punk trades through its own contract, not this Seaport. This site stores only signatures it has checked, at most 80. A signature may still be valid on chain after the page drops the record. It is not shown again until it is signed again.",
  ],
  },
  {
@@ -217,6 +233,9 @@ const nowZh = [
  ["BSC 返佣", LOCKED_REBATE.bsc],
  ["X Layer 返佣", LOCKED_REBATE.xlayer],
  ["红包章", RED_STAMP],
+ ["TapeCode", "0x0e91460d6823c711643e650a9a4c0cc21de41614"],
+ ["Circuit Punk", "0xB5ac1dddc158a639D4499aad2d8F393989D4bD34"],
+ ["TapeCode 成交", "Seaport 0x0000000000000068F116a894984e2DB1123eB395。出价用 WOKB 0xe538905cf8410324e03A5A23C1c177a474D59b2b"],
  ["不要授权", "0xC5A63E4c37c23F97558673731196abC30FBFa659"],
  ["还不能签", "TAPE 跨链"],
 ];
@@ -257,6 +276,9 @@ const nowEn = [
  ["BSC rebate", LOCKED_REBATE.bsc],
  ["X Layer rebate", LOCKED_REBATE.xlayer],
  ["Red-packet stamp", RED_STAMP],
+ ["TapeCode", "0x0e91460d6823c711643e650a9a4c0cc21de41614"],
+ ["Circuit Punk", "0xB5ac1dddc158a639D4499aad2d8F393989D4bD34"],
+ ["TapeCode settlement", "Seaport 0x0000000000000068F116a894984e2DB1123eB395. Bids use WOKB 0xe538905cf8410324e03A5A23C1c177a474D59b2b"],
  ["Do not approve", "0xC5A63E4c37c23F97558673731196abC30FBFa659"],
  ["Not signable yet", "A TAPE bridge"],
 ];

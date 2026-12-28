@@ -156,6 +156,50 @@ a.nav-item { text-decoration: none; }
   color: var(--muted);
   font-family: inherit;
 }
+.id-finder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.id-finder > b { font-size: 13px; white-space: nowrap; }
+.id-finder input {
+  flex: 1 1 96px;
+  min-width: 0;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  padding: 0 10px;
+  font-size: 14px;
+}
+.id-finder .seg button { background: transparent; border: 0; color: inherit; height: 36px; font-size: 12px; }
+#find-own { overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 8px; }
+#find-art { width: 100%; max-height: 132px; object-fit: contain; border-radius: 12px; background: #0e141c; margin-bottom: 8px; }
+#find-art[hidden] { display: none !important; }
+#find-sheet .sheet-card { width: min(720px, 100%); max-height: min(860px, calc(100dvh - 24px)); }
+.ledger { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 12px; }
+.ledger section { min-width: 0; border: 1px solid var(--line); border-top: 2px solid var(--gold); border-radius: 14px; background: var(--soft); padding: 8px 10px 6px; }
+.ledger header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ledger header b { font-size: 13px; }
+.ledger header small { color: var(--muted); font-size: 11px; font-weight: 700; }
+.ledger .row { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.ledger .pill { grid-row: 1 / span 2; align-self: center; border-radius: 999px; padding: 3px 7px; font-size: 11px; line-height: 1.2; white-space: nowrap; }
+.ledger .row > span { font-weight: 700; overflow-wrap: anywhere; }
+.ledger .when { color: var(--muted); }
+.ledger a { color: var(--blue); font-weight: 700; }
+.ledger .empty { margin: 6px 0 4px; color: var(--muted); font-size: 12px; }
+@keyframes ledger-pulse { 50% { opacity: .4; } }
+.ledger .calc { color: var(--gold); animation: ledger-pulse 1.1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .ledger .calc { animation: none; } }
+@media (max-width: 640px) { .ledger { grid-template-columns: 1fr; } }
 .signin {
   font-weight: 600;
   font-size: 15px;
@@ -954,17 +998,18 @@ td.right, th.right { text-align: right; }
 }
 .swap-bals small { font-size: 10px; color: var(--muted); }
 .swap-warn { color: #b8860b; }
-#ext-price {
+#ext-price, #ext-bid {
   width: 100%;
   height: 40px;
-  margin-top: 8px;
+  margin-top: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 0 12px;
   background: var(--card);
   color: var(--ink);
 }
-#ext-price[hidden], #ext-list[hidden], #ext-list-label[hidden], #ext-buy[hidden] { display: none !important; }
+#ext-price[hidden], #ext-list[hidden], #ext-list-label[hidden], #ext-buy[hidden],
+#ext-bid[hidden], #ext-bid-label[hidden], #ext-bid-go[hidden], #ext-take[hidden], #ext-unbid[hidden] { display: none !important; }
 .tok i.tape { background: #3ddea2; color: #07140f; }
 .tok i.bnb { background: #f0b90b; color: #1a140c; }
 .gen-bar { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; flex-wrap: wrap; }
@@ -1290,8 +1335,66 @@ button.token { width: 100%; text-align: left; font: inherit; color: inherit; }
 }
 .tapeout-toggle em { font-style: normal; font-size: 13px; color: var(--blue); }
 #tapeout-body[hidden] { display: none !important; }
-#ext-art { width: 100%; max-height: 280px; object-fit: cover; border-radius: 12px; display: block; margin-bottom: 12px; background: #111; }
+#ext-art { width: 100%; max-height: 460px; object-fit: contain; display: block; background: transparent; }
 #ext-art[hidden] { display: none !important; }
+#ext-sheet .sheet-card {
+  width: min(920px, 100%);
+  max-height: min(860px, calc(100dvh - 32px));
+  padding: 0;
+  overflow: auto;
+}
+.tape-detail-grid { display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); min-height: 0; }
+.tape-detail-art {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(168, 116, 18, .38), transparent 58%),
+    #10151c;
+  display: grid;
+  place-items: center;
+  min-height: 280px;
+}
+.tape-detail-main { padding: 16px 18px 18px; }
+.tape-detail-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.tape-detail-top .ghost-btn { margin-top: 0; height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); }
+.tape-detail-top h3 { margin: 2px 0 0; font-size: 26px; letter-spacing: -.03em; }
+.tape-kicker { margin: 0; color: var(--gold); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
+#ext-own { margin-top: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.tape-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.tape-stats div { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; background: var(--soft); min-width: 0; }
+.tape-stats b { display: block; font-size: 14px; letter-spacing: -.02em; }
+.tape-stats span { color: var(--muted); font-size: 11px; }
+#ext-traits { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 4px; }
+#ext-traits:empty { display: none; }
+#ext-traits .trait-chip {
+  border-radius: 12px;
+  white-space: normal;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+}
+#ext-book { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; }
+#ext-book:empty { display: none; }
+#ext-book p { margin: 0; font-size: 13px; }
+.tape-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.tape-actions .buy, .tape-actions .ghost-btn { width: 100%; margin-top: 0; }
+.tape-actions label { margin-top: 4px; }
+@media (max-width: 720px) {
+  .tape-detail-grid { grid-template-columns: 1fr; }
+  #ext-sheet #ext-art { max-height: 220px; }
+  #ext-traits { grid-template-columns: 1fr; }
+  .tape-stats { grid-template-columns: 1fr 1fr; }
+  #ext-ledger.ledger { grid-template-columns: 1fr; }
+}
+.trait-chip {
+  display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%;
+  border-radius: 999px; padding: 3px 8px; font-size: 11px; line-height: 1.35; font-weight: 700;
+  white-space: nowrap; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18);
+}
+.trait-chip small { font-size: 10px; font-weight: 650; opacity: .82; }
+.trait-chip b { font-weight: 800; }
+.tape-card .traits { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 10px; }
+.tape-card .traits:empty { display: none; }
+.tape-card .trait-chip { font-size: 10px; padding: 2px 6px; }
 .tapeout-box .block { margin-top: 8px; }
 .tape-banner .veil {
   position: absolute; inset: 0;
@@ -1713,7 +1816,7 @@ tbody tr:hover { background: var(--soft); }
   .hero-meta h2 { font-size: 20px; }
   .pad { padding: 12px 12px 24px; }
   .rank { order: 0; }
-  .stats-row { display: grid; grid-template-columns: 1fr 1fr 1fr; }
+  .stats-row { display: grid; grid-template-columns: 1fr 1fr; }
   .stats-row b { font-size: 16px; }
   .hold-grid { grid-template-columns: 1fr 1fr; }
   .block { margin-top: 22px; }
@@ -1913,6 +2016,15 @@ tbody tr:hover { background: var(--soft); }
       <button class="signin out" id="btn-logout" type="button" hidden data-i18n="logout">退出</button>
     </div>
   </header>
+  <form class="id-finder" id="id-finder">
+    <b>查编号</b>
+    <div class="seg" id="find-kind">
+      <button type="button" class="on" data-kind="tape">TapeCode</button>
+      <button type="button" data-kind="punk">Circuit Punk</button>
+    </div>
+    <input id="find-id" inputmode="numeric" placeholder="输入编号，例如 591" maxlength="5" autocomplete="off">
+    <button class="chip on" id="find-go" type="submit">计算</button>
+  </form>
 
   <div class="content">
     <div id="page-discover" class="page active">
@@ -2490,6 +2602,7 @@ tbody tr:hover { background: var(--soft); }
         <div class="stats-row">
           <div><b id="bal-native">—</b><span id="bal-label">余额</span></div>
           <div><b id="bal-punk">—</b><span>Circuit Punk</span></div>
+          <div><b id="bal-tape">—</b><span>TapeCode</span></div>
           <div><b id="bal-hold">—</b><span>晶体管持仓</span></div>
         </div>
         <div class="xfer" id="xfer">
@@ -2518,6 +2631,9 @@ tbody tr:hover { background: var(--soft); }
         <p class="sub" id="punk-hold-note"></p>
         <div class="hold-ids" id="punk-hold-ids"></div>
         <div class="hold-grid" id="punk-hold"></div>
+        <h3 style="font-size:16px;margin:4px 8px 8px">我的 TapeCode-Test1</h3>
+        <p class="sub" id="tape-hold-note">连接钱包后显示你持有的 TapeCode-Test1。点开可以在本站挂出，也可以买下别人挂在这里的。</p>
+        <div class="hold-grid" id="tape-hold"></div>
         <h3 data-i18n="holdings" style="font-size:16px;margin:4px 8px 8px">链上资产</h3>
         <div class="wallet-balances" id="wallet-balances"></div>
         <p class="sub" data-i18n="balNote"></p>
@@ -2597,18 +2713,53 @@ tbody tr:hover { background: var(--soft); }
     <button class="ghost-btn" id="wallet-close" type="button" data-i18n="close">关闭</button>
   </div>
 </div>
-<div class="sheet" id="ext-sheet" hidden>
+<div class="sheet" id="find-sheet" hidden>
   <div class="sheet-card">
-    <img id="ext-art" alt="" hidden>
-    <h3 id="ext-name">挂单</h3>
-    <p id="ext-px"></p>
-    <p id="ext-book"></p>
-    <label id="ext-list-label" hidden>挂单价（OKB）</label>
-    <input id="ext-price" hidden inputmode="decimal" value="0.01">
-    <button class="buy ghost" id="ext-list" type="button" hidden>在本站挂出</button>
-    <button class="buy" id="ext-buy" type="button">在本站成交</button>
-    <p id="ext-msg"></p>
-    <button class="ghost-btn" id="ext-close" type="button">关闭</button>
+    <img id="find-art" alt="" hidden>
+    <h3 id="find-name">查编号</h3>
+    <p id="find-own"></p>
+    <button class="buy" id="find-trade" type="button" hidden>去买卖</button>
+    <button class="buy ghost" id="find-copy" type="button" hidden>复制持有人</button>
+    <div class="ledger" id="find-moves"></div>
+    <div id="find-traits"></div>
+    <p id="find-msg"></p>
+    <button class="ghost-btn" id="find-close" type="button">关闭</button>
+  </div>
+</div>
+<div class="sheet" id="ext-sheet" hidden>
+  <div class="sheet-card tape-detail">
+    <div class="tape-detail-grid">
+      <div class="tape-detail-art">
+        <img id="ext-art" alt="" hidden>
+      </div>
+      <div class="tape-detail-main">
+        <div class="tape-detail-top">
+          <div>
+            <p class="tape-kicker" id="ext-kicker">TapeCode-Test1</p>
+            <h3 id="ext-name">挂单</h3>
+          </div>
+          <button class="ghost-btn" id="ext-close" type="button">关闭</button>
+        </div>
+        <p id="ext-px"></p>
+        <p id="ext-own"></p>
+        <div class="ledger" id="ext-ledger"></div>
+        <div class="tape-stats" id="ext-stats"></div>
+        <div id="ext-traits"></div>
+        <div id="ext-book"></div>
+        <div class="tape-actions">
+          <button class="buy" id="ext-buy" type="button">按挂单价买下</button>
+          <label id="ext-bid-label">出价（OKB）</label>
+          <input id="ext-bid" inputmode="decimal" placeholder="例如 0.5" value="0.5">
+          <button class="buy" id="ext-bid-go" type="button">出价购买</button>
+          <button class="buy ghost" id="ext-take" type="button" hidden>接受最高出价</button>
+          <label id="ext-list-label" hidden>挂单价（OKB）</label>
+          <input id="ext-price" hidden inputmode="decimal" value="0.8">
+          <button class="buy ghost" id="ext-list" type="button" hidden>挂出出售</button>
+          <button class="ghost-btn" id="ext-unbid" type="button">取消我的出价</button>
+          <p id="ext-msg"></p>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 <div class="mint-win" id="mint-win" hidden>

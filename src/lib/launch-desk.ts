@@ -9,14 +9,14 @@ import { watchEnglish } from "@/lib/live-en";
 import { applyDom, bootLang, onLang, setUiLang, t, uiLang } from "@/lib/locale";
 import { connectBrowser, connectInjected, connectKind, currentAccount, currentChain, disconnectWallet, getProvider, onAccount, onChain, onOpenLink, parseChainId, resumeInjected, switchDeskChain, walletLabel } from "@/lib/wallet";
 import { bootGenesis } from "@/lib/genesis-desk";
-import { getTapeCode, tapeImage } from "@/lib/okx-tape";
-import { bookError, buyTapeOnSite, getTapeBook, listTapeOnSite, type BookOrder } from "@/lib/tape-book";
+import { getTapeCode, getTapeHeld, lookupPunk, lookupTape, tapeImage, type NftMove, type TapeCard, type TapeTrait } from "@/lib/okx-tape";
+import { bidTapeOnSite, bookError, buyTapeOnSite, cancelTapeBid, getTapeBook, listTapeOnSite, takeTapeBid, type BookOrder } from "@/lib/tape-book";
 import { createAbi, factoryCreateData, factoryDeployData, FACTORY } from "@/lib/tape-factory-deploy";
 import { previewPathPrefix } from "@/lib/preview-path-prefix";
 import { TAPE_BEM, TAPE_TOKEN, TAPE_USDT } from "@/lib/tape-pool";
 import { XLAYER_SAFE } from "@/lib/chain-marks";
 import { connectXLayer, txUrl, xRpc } from "@/lib/xlayer";
-import { bootCpunk, cpunkActivity } from "@/lib/cpunk-desk";
+import { bootCpunk, cpunkActivity, showPunkCard } from "@/lib/cpunk-desk";
 import { bscRpc, connectBsc } from "@/lib/bsc";
 
 type Injected = {
@@ -1718,6 +1718,107 @@ export function bootLaunch(host: HTMLElement): () => void {
     }, opt);
   });
 
+  const traitTone = (trait: TapeTrait): { background: string; color: string } => {
+    const contrast = (hex: string) => {
+      const n = Number.parseInt(hex.slice(1), 16);
+      const r = (n >> 16) & 255;
+      const g = (n >> 8) & 255;
+      const b = n & 255;
+      return (r * 299 + g * 587 + b * 114) / 1000 > 168 ? "#1c1408" : "#fff";
+    };
+    const mix = (a: string, b: string, t: number) => {
+      const part = (hex: string) => [1, 3, 5].map((index) => Number.parseInt(hex.slice(index, index + 2), 16));
+      const [ar, ag, ab] = part(a);
+      const [br, bg, bb] = part(b);
+      const ch = (x: number, y: number) => Math.round(x + (y - x) * t).toString(16).padStart(2, "0");
+      return `#${ch(ar, br)}${ch(ag, bg)}${ch(ab, bb)}`;
+    };
+    const rarity: Record<string, string> = { 普通: "#64748b", 少见: "#0f766e", 稀有: "#2563eb", 史诗: "#7c3aed", 传说: "#b45309", 神话: "#e11d48" };
+    const rarityName = trait.name === "稀有等级" || trait.name === "稀有度";
+    const rarityValue = trait.value.split("·")[0]?.trim() ?? "";
+    if (rarityName && rarity[rarityValue]) {
+      const background = rarity[rarityValue];
+      return { background, color: contrast(background) };
+    }
+    if (trait.numeric) {
+      const n = Number(trait.value);
+      const t = Number.isFinite(n) ? Math.max(0, Math.min(1, (n - 80) / 160)) : 0;
+      const background = t < 0.5 ? mix("#0f766e", "#d97706", t * 2) : mix("#d97706", "#be123c", (t - 0.5) * 2);
+      return { background, color: "#fff" };
+    }
+    if (trait.name.includes("色")) {
+      const ink: [string, string][] = [
+        ["多色", "#db2777"], ["红", "#e11d48"], ["橙", "#ea580c"], ["黄", "#ca8a04"], ["绿", "#16a34a"],
+        ["青", "#0891b2"], ["蓝", "#2563eb"], ["紫", "#7c3aed"], ["粉", "#db2777"], ["棕", "#a16207"],
+        ["灰", "#64748b"], ["金", "#b45309"], ["银", "#cbd5e1"], ["黑", "#111827"], ["白", "#f8fafc"],
+      ];
+      const hits = ink.filter(([key]) => trait.value.includes(key)).map(([, color]) => color);
+      if (hits.length === 1) return { background: hits[0], color: contrast(hits[0]) };
+      if (hits.length > 1) {
+        const stops = hits.slice(0, 3);
+        const background = `linear-gradient(100deg, ${stops.map((color, index) => `${color} ${stops.length === 1 ? 0 : (index / (stops.length - 1)) * 100}%`).join(", ")})`;
+        return { background, color: stops.some((color) => contrast(color) === "#fff") ? "#fff" : "#1c1408" };
+      }
+    }
+    const palette = ["#0f766e", "#0369a1", "#6d28d9", "#be123c", "#c2410c", "#3f6212", "#0e7490", "#1d4ed8", "#a16207", "#9f1239"];
+    let hash = 0;
+    const key = `${trait.name}:${trait.value}`;
+    for (let index = 0; index < key.length; index += 1) hash = (hash * 33 + key.charCodeAt(index)) >>> 0;
+    return { background: palette[hash % palette.length], color: "#fff" };
+  };
+  const traitChip = (trait: TapeTrait) => {
+    const chip = document.createElement("span");
+    chip.className = "trait-chip";
+    const tone = traitTone(trait);
+    chip.style.background = tone.background;
+    chip.style.color = tone.color;
+    const name = document.createElement("small");
+    name.textContent = trait.name;
+    const value = document.createElement("b");
+    value.textContent = trait.value;
+    chip.append(name, value);
+    return chip;
+  };
+  const factChip = (name: string, value: string, background: string, color = "#fff") => {
+    const chip = document.createElement("span");
+    chip.className = "trait-chip";
+    chip.style.background = background;
+    chip.style.color = color;
+    const label = document.createElement("small");
+    label.textContent = name;
+    const strong = document.createElement("b");
+    strong.textContent = value;
+    chip.append(label, strong);
+    return chip;
+  };
+  const shortOwner = (owner: string) => owner.length > 12 ? `${owner.slice(0, 6)}…${owner.slice(-4)}` : owner;
+  const paintTapeTraits = (card: TapeCard | undefined, box: ParentNode | null, full: boolean) => {
+    if (!box) return;
+    box.replaceChildren();
+    if (!card) return;
+    const zh = uiLang() === "zh";
+    if (full) {
+      if (card.price) box.append(factChip(zh ? "挂单" : "Ask", `${card.price} OKB`, "#15803d"));
+      if (card.last) box.append(factChip(zh ? "上次" : "Last", `${card.last} OKB`, "#334155"));
+      if (card.offer) box.append(factChip(zh ? "出价" : "Offer", `${card.offer} OKB`, "#b45309"));
+      if (card.rank) box.append(factChip(zh ? "排名" : "Rank", card.rank, "#6d28d9"));
+      if (card.owner) box.append(factChip(zh ? "持有" : "Owner", shortOwner(card.owner), "#0f766e"));
+    }
+    const shown = full
+      ? card.traits
+      : card.traits.filter((trait) => trait.name === "稀有等级" || trait.name === "设计主题" || trait.name === "背景色系");
+    for (const trait of shown) box.append(traitChip(trait));
+    if (full && !card.traits.length) {
+      const note = document.createElement("p");
+      note.className = "sub";
+      note.textContent = zh ? "欧易市场没有返回这张的属性。" : "OKX did not return traits for this one.";
+      box.append(note);
+    }
+  };
+  const tapeById = new Map<string, TapeCard>();
+  const rememberTape = (cards: TapeCard[]) => {
+    for (const card of cards) tapeById.set(card.tokenId, card);
+  };
   const openExt = (name: string, line: string, tokenId = "") => {
     const sheet = host.querySelector<HTMLElement>("#ext-sheet");
     const title = host.querySelector("#ext-name");
@@ -1728,46 +1829,155 @@ export function bootLaunch(host: HTMLElement): () => void {
     const price = host.querySelector<HTMLInputElement>("#ext-price");
     const listLabel = host.querySelector<HTMLElement>("#ext-list-label");
     const buy = host.querySelector<HTMLButtonElement>("#ext-buy");
+    const bidBtn = host.querySelector<HTMLButtonElement>("#ext-bid-go");
+    const bidBox = host.querySelector<HTMLInputElement>("#ext-bid");
+    const bidLabel = host.querySelector<HTMLElement>("#ext-bid-label");
+    const take = host.querySelector<HTMLButtonElement>("#ext-take");
+    const unbid = host.querySelector<HTMLButtonElement>("#ext-unbid");
+    const own = host.querySelector("#ext-own");
+    const kicker = host.querySelector("#ext-kicker");
+    const stats = host.querySelector("#ext-stats");
     if (title) title.textContent = name;
     if (px) px.textContent = line;
+    if (kicker) kicker.textContent = tokenId ? "TapeCode-Test1 · X Layer" : "外部系列";
     if (sheet) {
       sheet.dataset.token = tokenId;
+      sheet.dataset.order = "";
+      sheet.dataset.bid = "";
       sheet.hidden = false;
     }
     const tape = Boolean(tokenId);
+    const card = tape ? tapeById.get(tokenId) : undefined;
     const art = host.querySelector<HTMLImageElement>("#ext-art");
     if (art) {
-      if (tape && tapeHead?.logo) {
+      art.onerror = () => { art.hidden = true; };
+      const src = card?.image || card?.thumb || (tape ? tapeHead?.logo : "") || "";
+      if (src) {
         art.hidden = false;
-        art.src = tapeImage(tapeHead.logo);
+        art.alt = name;
+        art.src = tapeImage(src);
       } else {
         art.hidden = true;
+        art.removeAttribute("src");
       }
     }
+    if (own) own.textContent = card?.owner ? `持有人 ${card.owner}` : "";
+    if (stats) {
+      stats.replaceChildren();
+      const cells: [string, string][] = tape
+        ? [
+            [card?.price ? `${card.price} OKB` : "未挂牌", "欧易挂单"],
+            [card?.last ? `${card.last} OKB` : "—", "最近成交"],
+            [card?.offer ? `${card.offer} OKB` : "—", "欧易出价"],
+            [card?.rank ? `#${card.rank}` : "—", "稀有排名"],
+            [tapeHead?.floor ? `${tapeHead.floor} OKB` : "—", "系列地板"],
+            [card ? String(card.traits.length) : "—", "属性"],
+          ]
+        : [];
+      for (const [value, label] of cells) {
+        const box = document.createElement("div");
+        const strong = document.createElement("b");
+        strong.textContent = value;
+        const span = document.createElement("span");
+        span.textContent = label;
+        box.append(strong, span);
+        stats.append(box);
+      }
+    }
+    paintTapeTraits(card ? { ...card, price: "", usd: "", last: "", offer: "", owner: "", rank: "" } : undefined, host.querySelector("#ext-traits"), true);
     if (list) list.hidden = !tape;
-    if (price) price.hidden = !tape;
+    if (price) {
+      price.hidden = !tape;
+      if (tape && card?.price) price.value = card.price;
+    }
     if (listLabel) listLabel.hidden = !tape;
     if (buy) buy.hidden = !tape;
+    if (bidBtn) bidBtn.hidden = !tape;
+    if (bidBox) {
+      bidBox.hidden = !tape;
+      if (tape && card?.offer) bidBox.value = card.offer;
+    }
+    if (bidLabel) bidLabel.hidden = !tape;
+    if (take) take.hidden = true;
+    if (unbid) unbid.hidden = !tape;
     if (msg) {
       msg.textContent = tape
-        ? "OKX 的公开接口没有成交签名，那一笔不能在这里吃。持有人可以在本站另挂，买家付 OKB，在 X Layer 成交。"
+        ? "没有挂单也可以出价。出价先把 OKB 换成 WOKB 并授权，卖家接受后成交。成交前钱还在你的 WOKB 里。欧易上的单没有签名，不能在这里吃。"
         : "这是以太坊上的地板价。公开接口没有签名，不能在 X Layer 上成交，页面也不跳走。";
     }
-    if (book) book.textContent = "";
-    if (!tape) return;
-    void getTapeBook()
-      .then((rows) => {
-        const hit = rows.find((row) => row.tokenId === tokenId);
-        if (sheet) sheet.dataset.order = hit ? JSON.stringify(hit) : "";
-        if (book) {
-          book.textContent = hit
-            ? `本站挂单 ${Number(hit.price) / 1e18} OKB`
-            : "本站还没有这枚的挂单。";
-        }
-        if (buy) buy.hidden = !hit;
+    if (book) book.replaceChildren();
+    const ledger = host.querySelector("#ext-ledger");
+    let siteMoves: NftMove[] = [];
+    let chainMoves: NftMove[] | null = null;
+    let chainFail = "";
+    const paintBoth = () => {
+      if (!chainMoves) return;
+      if (host.querySelector<HTMLElement>("#ext-sheet")?.dataset.token !== tokenId) return;
+      paintLedger(ledger, [...siteMoves, ...chainMoves], chainFail);
+    };
+    if (!tape) {
+      paintLedger(ledger, [], "");
+      return;
+    }
+    paintLedger(ledger, null, "");
+    void lookupTape({ data: { id: Number(tokenId) } })
+      .then((look) => {
+        if (look.card) rememberTape([look.card]);
+        chainMoves = look.moves;
+        chainFail = look.logged ? "" : "这次没把流水算完。关掉再打开一次。";
+        paintBoth();
       })
       .catch(() => {
-        if (book) book.textContent = "本站挂单没读到。";
+        chainMoves = [];
+        chainFail = "这次没把转账和买卖算出来。关掉再打开一次。";
+        paintBoth();
+      });
+    const okb = (wei: string) => {
+      const n = Number(wei) / 1e18;
+      return Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: 4 }) : wei;
+    };
+    void getTapeBook()
+      .then((rows) => {
+        const asks = rows.filter((row) => (row.side ?? "ask") !== "bid" && row.tokenId === tokenId);
+        const bids = rows
+          .filter((row) => row.side === "bid" && row.tokenId === tokenId)
+          .sort((a, b) => (BigInt(a.price) > BigInt(b.price) ? -1 : 1));
+        const ask = asks[0];
+        const best = bids[0];
+        if (sheet) {
+          sheet.dataset.order = ask ? JSON.stringify(ask) : "";
+          sheet.dataset.bid = best ? JSON.stringify(best) : "";
+        }
+        if (book) {
+          const add = (text: string) => {
+            const line = document.createElement("p");
+            line.textContent = text;
+            book.append(line);
+          };
+          add(ask ? `本站挂单 ${okb(ask.price)} OKB，可以直接买下。` : "本站还没有挂单。");
+          add(best ? `本站最高出价 ${okb(best.price)} OKB · ${shortOwner(best.offerer)}` : "本站还没有出价。");
+          for (const row of bids.slice(1, 3)) add(`还有出价 ${okb(row.price)} OKB · ${shortOwner(row.offerer)}`);
+        }
+        if (buy) {
+          buy.hidden = !ask;
+          if (ask) buy.textContent = `按 ${okb(ask.price)} OKB 买下`;
+        }
+        if (take) {
+          take.hidden = !best;
+          if (best) take.textContent = `接受 ${okb(best.price)} OKB 出价`;
+        }
+        siteMoves = [
+          ...asks.map((row) => ({ kind: "本站挂单", lane: "trade" as const, detail: `${okb(row.price)} OKB`, when: "here", tx: "" })),
+          ...bids.map((row) => ({ kind: "本站出价", lane: "trade" as const, detail: `${okb(row.price)} OKB`, when: "here", tx: "" })),
+        ];
+        paintBoth();
+      })
+      .catch(() => {
+        if (book) {
+          const line = document.createElement("p");
+          line.textContent = "本站挂单和出价没读到。";
+          book.append(line);
+        }
       });
   };
   host.querySelector("#ext-close")?.addEventListener("click", () => {
@@ -1826,6 +2036,79 @@ export function bootLaunch(host: HTMLElement): () => void {
       await listTapeOnSite(from, tokenId, price);
       if (msg) msg.textContent = "已经挂在本站。买家在这里付 OKB。";
       openExt(`TapeCode #${tokenId}`, host.querySelector("#ext-px")?.textContent || "", tokenId);
+    } catch (error) {
+      if (msg) msg.textContent = bookError(error);
+    } finally {
+      button.disabled = false;
+    }
+  })(), opt);
+  host.querySelector("#ext-bid-go")?.addEventListener("click", () => void (async () => {
+    const sheet = host.querySelector<HTMLElement>("#ext-sheet");
+    const msg = host.querySelector("#ext-msg");
+    const tokenId = sheet?.dataset.token || "";
+    const price = host.querySelector<HTMLInputElement>("#ext-bid")?.value ?? "";
+    const button = host.querySelector<HTMLButtonElement>("#ext-bid-go");
+    if (!tokenId || !button) return;
+    button.disabled = true;
+    if (msg) msg.textContent = "等钱包确认。如果 WOKB 不够，会先用 OKB 换成 WOKB，再授权。";
+    try {
+      if (!getProvider()) {
+        showSheet(true);
+        if (msg) msg.textContent = "先连接钱包。";
+        return;
+      }
+      const from = await connectXLayer();
+      await bidTapeOnSite(from, tokenId, price);
+      if (msg) msg.textContent = "出价已经挂上。持有人可以在这里接受。";
+      openExt(`TapeCode #${tokenId}`, host.querySelector("#ext-px")?.textContent || "", tokenId);
+    } catch (error) {
+      if (msg) msg.textContent = bookError(error);
+    } finally {
+      button.disabled = false;
+    }
+  })(), opt);
+  host.querySelector("#ext-take")?.addEventListener("click", () => void (async () => {
+    const sheet = host.querySelector<HTMLElement>("#ext-sheet");
+    const msg = host.querySelector("#ext-msg");
+    const raw = sheet?.dataset.bid || "";
+    const button = host.querySelector<HTMLButtonElement>("#ext-take");
+    if (!raw || !button) {
+      if (msg) msg.textContent = "还没有可以接受的出价。";
+      return;
+    }
+    button.disabled = true;
+    if (msg) msg.textContent = "等钱包确认。第一次接受要先授权这张 NFT。";
+    try {
+      if (!getProvider()) {
+        showSheet(true);
+        if (msg) msg.textContent = "先连接钱包。";
+        return;
+      }
+      const from = await connectXLayer();
+      const done = await takeTapeBid(from, JSON.parse(raw) as BookOrder);
+      if (msg) msg.textContent = `已接受。${done.url}`;
+      if (sheet) sheet.dataset.bid = "";
+    } catch (error) {
+      if (msg) msg.textContent = bookError(error);
+    } finally {
+      button.disabled = false;
+    }
+  })(), opt);
+  host.querySelector("#ext-unbid")?.addEventListener("click", () => void (async () => {
+    const msg = host.querySelector("#ext-msg");
+    const button = host.querySelector<HTMLButtonElement>("#ext-unbid");
+    if (!button) return;
+    button.disabled = true;
+    if (msg) msg.textContent = "等钱包确认。这一下只取消 WOKB 授权，已经换成的 WOKB 还在你的钱包。";
+    try {
+      if (!getProvider()) {
+        showSheet(true);
+        if (msg) msg.textContent = "先连接钱包。";
+        return;
+      }
+      const from = await connectXLayer();
+      const done = await cancelTapeBid(from);
+      if (msg) msg.textContent = `出价已取消。${done.url}`;
     } catch (error) {
       if (msg) msg.textContent = bookError(error);
     } finally {
@@ -3164,11 +3447,13 @@ export function bootLaunch(host: HTMLElement): () => void {
   });
 
   const langBtn = host.querySelector<HTMLButtonElement>("#btn-lang");
+  let paintTapeHold = (_address: string | null) => {};
   const paintLang = () => {
     applyDom(host);
     paintTheme(host.dataset.theme === "dark" ? "dark" : "light");
     paintAccount(currentAccount());
     refreshSwap();
+    paintTapeHold(currentAccount());
     if (langBtn) langBtn.textContent = t("langBtn");
     const drawerLang = host.querySelector<HTMLButtonElement>("#drawer-lang");
     if (drawerLang && langBtn) drawerLang.textContent = langBtn.textContent;
@@ -3247,12 +3532,17 @@ export function bootLaunch(host: HTMLElement): () => void {
       link.className = "tape-card";
       const face = document.createElement("div");
       face.className = "face";
-      if (head.logo) {
+      const shot = card.thumb || card.image || head.logo;
+      if (shot) {
         const img = document.createElement("img");
-        img.alt = "";
+        img.alt = card.name || `TapeCode #${card.tokenId}`;
         img.referrerPolicy = "no-referrer";
-        img.src = tapeImage(head.logo);
-        face.style.backgroundImage = `url("${tapeImage(head.logo)}")`;
+        img.src = tapeImage(shot);
+        img.addEventListener("error", () => {
+          if (!head.logo || img.dataset.fell === "1") return;
+          img.dataset.fell = "1";
+          img.src = tapeImage(head.logo);
+        });
         face.append(img);
       }
       const badge = document.createElement("em");
@@ -3265,10 +3555,13 @@ export function bootLaunch(host: HTMLElement): () => void {
       const line = document.createElement("span");
       const bits: string[] = [];
       if (card.usd && Number(card.usd)) bits.push(`$${Number(card.usd).toLocaleString("en-US", { maximumFractionDigits: 0 })}`);
-      if (card.last) bits.push(uiLang() === "zh" ? `上次 ${card.last} OKB` : `last ${card.last} OKB`);
+      if (card.last) bits.push(uiLang() === "zh" ? `上次 ${card.last}` : `last ${card.last}`);
       line.textContent = bits.join(" · ") || card.name;
       meta.append(title, line);
-      link.append(face, meta);
+      const traits = document.createElement("div");
+      traits.className = "traits";
+      paintTapeTraits(card, traits, false);
+      link.append(face, meta, traits);
       link.addEventListener("click", () => {
         const price = card.price ? `${card.price} OKB` : (uiLang() === "zh" ? "未标价" : "Unpriced");
         openExt(`TapeCode #${card.tokenId}`, price, card.tokenId);
@@ -3453,9 +3746,14 @@ export function bootLaunch(host: HTMLElement): () => void {
           const seen = new Set(tapeCards.map((card) => card.tokenId));
           tapeCards = tapeCards.concat(data.cards.filter((card) => !seen.has(card.tokenId)));
         }
+        if (data.ok) rememberTape(data.cards);
         if (data.ok) {
           tapeCursor = data.cursor;
           tapeMore = data.more;
+        }
+        if (tapeHead?.ok && !tapeHead.floor) {
+          const nums = tapeCards.map((card) => Number(card.price)).filter((n) => Number.isFinite(n) && n > 0);
+          if (nums.length) tapeHead = { ...tapeHead, floor: String(Math.min(...nums)) };
         }
       })
       .catch(() => {
@@ -3481,8 +3779,379 @@ export function bootLaunch(host: HTMLElement): () => void {
     if (tapeCursor) pullTape(tapeCursor);
   }, opt);
   const stopTapeLang = onLang(() => {
-    if (alive) renderTape();
+    if (!alive) return;
+    renderTape();
+    const sheet = host.querySelector<HTMLElement>("#ext-sheet");
+    const tokenId = sheet?.dataset.token || "";
+    if (sheet && !sheet.hidden && tokenId) paintTapeTraits(tapeById.get(tokenId), host.querySelector("#ext-traits"), true);
   });
+  const kindEn: Record<string, string> = {
+    挂单: "List",
+    出价: "Bid",
+    出价过期: "Bid ended",
+    成交: "Sale",
+    转账: "Transfer",
+    转让: "Transfer",
+    铸造: "Mint",
+    空投: "Airdrop",
+    撤单: "Cancel",
+    取消出价: "Bid canceled",
+    降价: "Cut",
+    改价: "Reprice",
+    销毁: "Burn",
+    拍卖: "Auction",
+    记录: "Event",
+    本站挂单: "Listed here",
+    本站出价: "Bid here",
+  };
+  const whenText = (when: string, zh: boolean) => {
+    if (when === "now") return zh ? "当前" : "Now";
+    if (when === "last") return zh ? "最近" : "Last";
+    if (when === "here") return zh ? "本站" : "Here";
+    return when;
+  };
+  const pillTone = (kind: string): [string, string] => {
+    if (kind === "成交") return ["#14532d", "#bbf7d0"];
+    if (kind.includes("出价")) return ["#7c2d12", "#fed7aa"];
+    if (kind === "挂单" || kind === "本站挂单" || kind === "改价" || kind === "降价") return ["#1e3a8a", "#dbeafe"];
+    if (kind === "转账" || kind === "转让" || kind === "空投") return ["#1f2937", "#e5e7eb"];
+    if (kind === "铸造") return ["#713f12", "#fde68a"];
+    if (kind === "撤单" || kind === "取消出价" || kind === "销毁") return ["#7f1d1d", "#fecaca"];
+    return ["#334155", "#e2e8f0"];
+  };
+  const paintLedger = (box: ParentNode | null, moves: NftMove[] | null, fail: string) => {
+    if (!box) return;
+    box.replaceChildren();
+    const zh = uiLang() === "zh";
+    const lanes = [
+      ["trade", zh ? "买卖记录" : "Trades", zh ? "还没有成交、挂单或出价。" : "No sales, listings, or bids."],
+      ["transfer", zh ? "转账记录" : "Transfers", zh ? "还没有转账。" : "No transfers."],
+    ] as const;
+    for (const [lane, title, emptyText] of lanes) {
+      const section = document.createElement("section");
+      const header = document.createElement("header");
+      const name = document.createElement("b");
+      name.textContent = title;
+      const state = document.createElement("small");
+      header.append(name, state);
+      const list = document.createElement("div");
+      section.append(header, list);
+      if (!moves) {
+        state.className = "calc";
+        state.textContent = zh ? "正在计算" : "Calculating";
+        const wait = document.createElement("p");
+        wait.className = "empty calc";
+        wait.textContent = zh ? "正在计算这条记录…" : "Calculating this log…";
+        list.append(wait);
+      } else {
+        const rows = moves.filter((move) => move.lane === lane);
+        state.textContent = String(rows.length);
+        if (!rows.length) {
+          const empty = document.createElement("p");
+          empty.className = "empty";
+          empty.textContent = fail || emptyText;
+          list.append(empty);
+        } else {
+          for (const move of rows.slice(0, 12)) {
+            const row = document.createElement("div");
+            row.className = "row";
+            const pill = document.createElement("b");
+            pill.className = "pill";
+            pill.textContent = zh ? move.kind : (kindEn[move.kind] || move.kind);
+            const [bg, fg] = pillTone(move.kind);
+            pill.style.background = bg;
+            pill.style.color = fg;
+            const detail = document.createElement("span");
+            detail.textContent = move.detail;
+            const when = document.createElement("small");
+            when.className = "when";
+            const stamp = whenText(move.when, zh);
+            if (move.tx) {
+              const link = document.createElement("a");
+              link.href = `https://www.oklink.com/x-layer/tx/${move.tx}`;
+              link.target = "_blank";
+              link.rel = "noopener";
+              link.textContent = stamp || (zh ? "链上" : "Tx");
+              when.append(link);
+            } else when.textContent = stamp;
+            row.append(pill, detail, when);
+            list.append(row);
+          }
+          if (rows.length > 12) {
+            const more = document.createElement("p");
+            more.className = "empty";
+            more.textContent = zh ? `还有 ${rows.length - 12} 条更早的，这里先显示最近 12 条。` : `${rows.length - 12} older rows hidden.`;
+            list.append(more);
+          }
+        }
+      }
+      box.append(section);
+    }
+  };
+  const holdCard = (card: TapeCard, orderPrice: string) => {
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "tape-card";
+    const face = document.createElement("div");
+    face.className = "face";
+    const shot = card.thumb || card.image || tapeHead?.logo || "";
+    if (shot) {
+      const img = document.createElement("img");
+      img.alt = card.name || `TapeCode #${card.tokenId}`;
+      img.referrerPolicy = "no-referrer";
+      img.src = tapeImage(shot);
+      img.addEventListener("error", () => {
+        if (!tapeHead?.logo || img.dataset.fell === "1") return;
+        img.dataset.fell = "1";
+        img.src = tapeImage(tapeHead.logo);
+      });
+      face.append(img);
+    }
+    const badge = document.createElement("em");
+    badge.textContent = `#${card.tokenId}`;
+    face.append(badge);
+    const meta = document.createElement("div");
+    meta.className = "px";
+    const title = document.createElement("b");
+    title.textContent = orderPrice || (card.price ? `${card.price} OKB` : (uiLang() === "zh" ? "未挂单" : "Unlisted"));
+    const line = document.createElement("span");
+    line.textContent = orderPrice ? (uiLang() === "zh" ? "本站在售" : "Listed here") : (uiLang() === "zh" ? "点开挂出" : "Open to list");
+    meta.append(title, line);
+    const traits = document.createElement("div");
+    traits.className = "traits";
+    paintTapeTraits(card, traits, false);
+    link.append(face, meta, traits);
+    link.addEventListener("click", () => {
+      const price = orderPrice || (card.price ? `${card.price} OKB` : (uiLang() === "zh" ? "未标价" : "Unpriced"));
+      openExt(`TapeCode #${card.tokenId}`, price, card.tokenId);
+    });
+    return link;
+  };
+  paintTapeHold = (address) => {
+    const box = host.querySelector("#tape-hold");
+    const note = host.querySelector("#tape-hold-note");
+    const count = host.querySelector("#bal-tape");
+    if (!box) return;
+    const zh = uiLang() === "zh";
+    if (!address) {
+      if (count) count.textContent = "—";
+      if (note) note.textContent = zh ? "连接钱包后显示你持有的 TapeCode-Test1。点开可以在本站挂出，也可以买下别人挂在这里的。" : "Connect a wallet to see your TapeCode-Test1 and list them here.";
+      box.replaceChildren();
+      return;
+    }
+    if (count) count.textContent = "…";
+    if (note) note.textContent = zh ? "正在从欧易索引读取这个钱包的 TapeCode-Test1。" : "Reading TapeCode-Test1 for this wallet.";
+    const who = address;
+    void (async () => {
+      const [held, book] = await Promise.all([
+        getTapeHeld({ data: { owner: who } }).catch(() => ({ ok: false, error: "okx", chain: null as number | null, cards: [] as TapeCard[] })),
+        getTapeBook().catch(() => []),
+      ]);
+      if (!alive || currentAccount()?.toLowerCase() !== who.toLowerCase()) return;
+      rememberTape(held.cards);
+      const orders = new Map(book.map((row) => [row.tokenId, row]));
+      if (count) count.textContent = String(held.chain ?? held.cards.length);
+      box.replaceChildren();
+      if (note) {
+        if (!held.ok && !held.cards.length && held.chain == null) note.textContent = zh ? "这次没读到持仓。过一会儿再打开资产页。" : "Holdings did not load.";
+        else if (!held.cards.length && (held.chain ?? 0) === 0) note.textContent = zh ? "这个钱包里还没有 TapeCode-Test1。" : "This wallet holds no TapeCode-Test1.";
+        else if (held.chain != null && held.chain !== held.cards.length) note.textContent = zh ? `链上有 ${held.chain} 张，欧易索引到 ${held.cards.length} 张。没列出来的用上方查编号。点开已列出的就能挂出。` : `On-chain ${held.chain}, indexed ${held.cards.length}.`;
+        else note.textContent = zh ? `欧易索引到 ${held.cards.length} 张。点开后填写 OKB 价格，就可以挂到本站。` : `${held.cards.length} indexed. Open one to list it for OKB.`;
+      }
+      const sorted = [...held.cards].sort((a, b) => Number(a.tokenId) - Number(b.tokenId));
+      for (const card of sorted) {
+        const order = orders.get(card.tokenId);
+        const orderPrice = order ? `${Number(order.price) / 1e18} OKB` : "";
+        box.append(holdCard(card, orderPrice));
+      }
+    })();
+  };
+  let findKind: "tape" | "punk" = "tape";
+  let findSeq = 0;
+  let findOwner = "";
+  let findToken = "";
+  const blankCard = (traits: TapeTrait[]): TapeCard => ({
+    tokenId: "",
+    name: "",
+    price: "",
+    usd: "",
+    last: "",
+    offer: "",
+    owner: "",
+    href: "",
+    image: "",
+    thumb: "",
+    rank: "",
+    traits,
+  });
+  host.querySelectorAll<HTMLButtonElement>("#find-kind button").forEach((button) => {
+    button.addEventListener("click", () => {
+      findKind = button.dataset.kind === "punk" ? "punk" : "tape";
+      host.querySelectorAll<HTMLButtonElement>("#find-kind button").forEach((other) => {
+        other.classList.toggle("on", other === button);
+      });
+    }, opt);
+  });
+  const runFind = () => {
+    const id = Math.floor(Number(host.querySelector<HTMLInputElement>("#find-id")?.value ?? ""));
+    const seq = ++findSeq;
+    const name = host.querySelector("#find-name");
+    const own = host.querySelector("#find-own");
+    const msg = host.querySelector("#find-msg");
+    const art = host.querySelector<HTMLImageElement>("#find-art");
+    const trade = host.querySelector<HTMLButtonElement>("#find-trade");
+    const copy = host.querySelector<HTMLButtonElement>("#find-copy");
+    const sheet = host.querySelector<HTMLElement>("#find-sheet");
+    findOwner = "";
+    findToken = "";
+    if (sheet) sheet.hidden = false;
+    if (trade) trade.hidden = true;
+    if (copy) copy.hidden = true;
+    if (art) {
+      art.onerror = null;
+      art.hidden = true;
+      art.removeAttribute("src");
+    }
+    host.querySelector("#find-traits")?.replaceChildren();
+    const ledger = host.querySelector("#find-moves");
+    const zh = uiLang() === "zh";
+    const miss = zh ? "这次没把流水算完。再点一次计算。" : "The log did not finish. Calculate again.";
+    if (!Number.isInteger(id) || id < 1 || id > 10_000) {
+      if (name) name.textContent = zh ? "查编号" : "Look up";
+      if (own) own.textContent = "";
+      if (msg) msg.textContent = zh ? "编号要在 1 到 10000。" : "Use a number from 1 to 10000.";
+      paintLedger(ledger, [], "");
+      return;
+    }
+    const token = String(id);
+    if (name) name.textContent = findKind === "tape" ? `TapeCode #${id}` : `Circuit Punk #${id}`;
+    if (own) own.textContent = zh ? "正在计算…" : "Looking up…";
+    if (msg) msg.textContent = "";
+    paintLedger(ledger, null, "");
+    if (findKind === "punk" && art) {
+      art.onerror = () => { art.hidden = true; };
+      art.hidden = false;
+      art.alt = `Circuit Punk #${id}`;
+      art.src = `/api/circuit-punk/${id}.png?v=3`;
+    }
+    void (async () => {
+      try {
+        if (findKind === "punk") {
+          const look = await lookupPunk({ data: { id } });
+          if (!alive || seq !== findSeq) return;
+          paintTapeTraits(blankCard([
+            { name: zh ? "排名" : "Rank", value: look.rank ? `${look.rank} / 10000` : "—", numeric: false },
+            ...look.traits,
+          ]), host.querySelector("#find-traits"), true);
+          findOwner = look.owner;
+          findToken = token;
+          if (own) own.textContent = look.minted ? `${zh ? "持有人" : "Owner"} ${look.owner}` : (zh ? "这张还没铸出，没有持有人。属性按编号可以先算。" : "Not minted yet. Traits are ready from the number.");
+          if (copy) copy.hidden = !look.owner;
+          if (trade) {
+            trade.hidden = false;
+            trade.textContent = zh ? "打开这张去买卖" : "Open to trade";
+          }
+          const local = cpunkActivity()
+            .filter((row) => row.id === id && row.kind !== "铸造")
+            .sort((a, b) => b.unix - a.unix)
+            .map((row) => ({
+              kind: row.kind,
+              lane: (row.kind === "转让" ? "transfer" : "trade") as "trade" | "transfer",
+              detail: [row.px, row.who].filter(Boolean).join(" · ") || "—",
+              when: row.time,
+              tx: /^0x[a-fA-F0-9]{64}$/.test(row.tx) ? row.tx : "",
+            }));
+          const seenTx = new Set(look.moves.map((row) => row.tx).filter(Boolean));
+          const moves = [...local.filter((row) => !row.tx || !seenTx.has(row.tx)), ...look.moves];
+          paintLedger(ledger, moves, look.logged ? "" : miss);
+          if (msg) msg.textContent = "";
+          return;
+        }
+        const [look, book] = await Promise.all([
+          lookupTape({ data: { id } }),
+          getTapeBook().catch(() => []),
+        ]);
+        if (!alive || seq !== findSeq) return;
+        if (!look.card && !look.owner) {
+          if (own) own.textContent = look.error || (zh ? "没查到这张。" : "Not found.");
+          if (msg) msg.textContent = "";
+          paintLedger(ledger, look.moves, look.logged ? "" : miss);
+          return;
+        }
+        if (look.card) rememberTape([look.card]);
+        const shot = look.card?.image || look.card?.thumb || "";
+        if (art && shot) {
+          art.onerror = () => { art.hidden = true; };
+          art.hidden = false;
+          art.alt = look.card?.name || `TapeCode #${id}`;
+          art.src = tapeImage(shot);
+        }
+        if (look.card) paintTapeTraits(look.card, host.querySelector("#find-traits"), true);
+        findOwner = look.owner || look.card?.owner || "";
+        findToken = token;
+        if (own) {
+          const indexed = look.card?.owner && findOwner && look.card.owner.toLowerCase() !== findOwner.toLowerCase() ? `（欧易还记着 ${look.card.owner}）` : "";
+          own.textContent = findOwner ? `${zh ? "持有人" : "Owner"} ${findOwner}${indexed}` : (zh ? "链上还读不到持有人。" : "Owner is not on chain yet.");
+        }
+        if (copy) copy.hidden = !findOwner;
+        if (trade) {
+          trade.hidden = !look.card;
+          trade.textContent = zh ? "在本站挂出或买下" : "List or buy here";
+        }
+        const here: NftMove[] = book
+          .filter((row) => row.tokenId === token)
+          .map((row) => ({
+            kind: row.side === "bid" ? "本站出价" : "本站挂单",
+            lane: "trade" as const,
+            detail: `${Number(row.price) / 1e18} OKB`,
+            when: "here",
+            tx: "",
+          }));
+        paintLedger(ledger, [...here, ...look.moves], look.logged ? "" : miss);
+        if (msg) msg.textContent = "";
+      } catch {
+        if (!alive || seq !== findSeq) return;
+        if (own) own.textContent = "";
+        if (msg) msg.textContent = uiLang() === "zh" ? "这次没算出来。再点一次计算。" : "Lookup failed. Try again.";
+        paintLedger(ledger, [], uiLang() === "zh" ? "这次没算出来。再点一次计算。" : "Lookup failed. Try again.");
+      }
+    })();
+  };
+  host.querySelector("#id-finder")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runFind();
+  }, opt);
+  host.querySelector("#find-close")?.addEventListener("click", () => {
+    const sheet = host.querySelector<HTMLElement>("#find-sheet");
+    if (sheet) sheet.hidden = true;
+  }, opt);
+  host.querySelector("#find-sheet")?.addEventListener("click", (event) => {
+    const sheet = host.querySelector<HTMLElement>("#find-sheet");
+    if (event.target === sheet && sheet) sheet.hidden = true;
+  }, opt);
+  host.querySelector("#find-copy")?.addEventListener("click", () => {
+    const msg = host.querySelector("#find-msg");
+    if (!findOwner) return;
+    void navigator.clipboard?.writeText(findOwner).then(() => {
+      if (msg) msg.textContent = uiLang() === "zh" ? "持有人地址已复制。" : "Owner copied.";
+    }).catch(() => {
+      if (msg) msg.textContent = findOwner;
+    });
+  }, opt);
+  host.querySelector("#find-trade")?.addEventListener("click", () => {
+    const sheet = host.querySelector<HTMLElement>("#find-sheet");
+    if (!findToken) return;
+    if (sheet) sheet.hidden = true;
+    if (findKind === "punk") {
+      open("trade");
+      showPunkCard(Number(findToken));
+      return;
+    }
+    const card = tapeById.get(findToken);
+    openExt(`TapeCode #${findToken}`, card?.price ? `${card.price} OKB` : (uiLang() === "zh" ? "未标价" : "Unpriced"), findToken);
+  }, opt);
+  const stopTapeHold = onAccount((address) => paintTapeHold(address));
+  paintTapeHold(currentAccount());
   const stopCpunk = bootCpunk(host, ac.signal, showSheet, open);
   const onCpunkFeed = () => {
     const feed = host.querySelector("#tape-feed");
@@ -3503,6 +4172,7 @@ export function bootLaunch(host: HTMLElement): () => void {
     stopLink();
     stopGenesis();
     stopTapeLang();
+    stopTapeHold();
     stopLang();
     stopEnglish();
     stopCpunk();

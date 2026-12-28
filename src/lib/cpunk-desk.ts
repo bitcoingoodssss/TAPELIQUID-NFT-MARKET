@@ -179,6 +179,10 @@ const cpunkActs: CpunkAct[] = [];
 export function cpunkActivity(): CpunkAct[] {
   return cpunkActs.slice();
 }
+let showPunkImpl: ((id: number) => void) | null = null;
+export function showPunkCard(id: number) {
+  showPunkImpl?.(id);
+}
 type CpunkWallet = { tape: bigint; bem: bigint; okb: bigint; count: bigint; ids: number[] };
 const walletJobs = new Map<string, Promise<CpunkWallet>>();
 const walletWatch = new Map<string, Set<(ids: number[], count: bigint) => void>>();
@@ -1026,6 +1030,10 @@ export function bootCpunk(
       .sort((a, b) => b.unix - a.unix);
     paintItemHistory(id, rows, historyDone);
   }
+  showPunkImpl = (id: number) => {
+    if (!Number.isInteger(id) || id < 1 || id > 10_000) return;
+    void openCard(id);
+  };
 
   const refresh = async () => {
     try {
@@ -2220,6 +2228,7 @@ export function bootCpunk(
   });
   const timer = window.setInterval(() => void refresh(), 25_000);
   return () => {
+    showPunkImpl = null;
     window.clearInterval(timer);
     window.clearInterval(feedTimer);
     pageObs.disconnect();

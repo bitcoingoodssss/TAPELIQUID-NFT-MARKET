@@ -142,6 +142,47 @@ function authPopupPlugin(): Plugin {
   };
 }
 
+function okxImgDevPlugin(): Plugin {
+  return {
+    name: "okx-img-dev",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url ?? "";
+        const pathOnly = rawUrl.split("?", 1)[0] ?? "";
+        if (pathOnly !== "/api/okx-img") {
+          next();
+          return;
+        }
+        try {
+          const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "127.0.0.1:8080");
+          const proto = String(req.headers["x-forwarded-proto"] ?? "http");
+          const mod = (await server.ssrLoadModule("/src/lib/okx-img.ts")) as {
+            serveOkxImage: (url: URL) => Promise<Response | null>;
+          };
+          const response = await mod.serveOkxImage(new URL(`${proto}://${host}${rawUrl}`));
+          if (!response) {
+            next();
+            return;
+          }
+          res.statusCode = response.status;
+          response.headers.forEach((value, key) => {
+            res.setHeader(key, value);
+          });
+          res.end(Buffer.from(await response.arrayBuffer()));
+        } catch (err) {
+          console.error("[okx-img]", err);
+          if (!res.headersSent) {
+            res.statusCode = 502;
+            res.setHeader("content-type", "text/plain; charset=utf-8");
+            res.end("no");
+          }
+        }
+      });
+    },
+  };
+}
+
 function dropArtDevPlugin(): Plugin {
   return {
     name: "drop-art-dev",
@@ -216,6 +257,7 @@ export default defineConfig(({ command, isPreview }) => ({
     pgliteBootstrapPlugin(),
     // Before tanstackStart so /auth/popup never falls through to the SPA.
     authPopupPlugin(),
+    okxImgDevPlugin(),
     dropArtDevPlugin(),
     // Dev-only /__app-env, read by scripts/check-auth-invariant.mjs.
     appEnvPlugin(),
