@@ -578,14 +578,21 @@ export function bootCpunk(
         for (const id of held) {
           const chip = document.createElement("button");
           chip.type = "button";
+          chip.dataset.id = String(id);
           chip.textContent = mineListings.includes(id) ? `#${id} 挂单中` : `#${id}`;
           chip.addEventListener("click", () => {
             host.querySelectorAll("#xfer-coin .fbtn").forEach((node) => node.classList.toggle("on", (node as HTMLElement).dataset.coin === "punk"));
             const amt = host.querySelector<HTMLInputElement>("#xfer-amt");
             const label = host.querySelector("#xfer-amt-label");
+            const max = host.querySelector<HTMLButtonElement>("#xfer-max");
             const msg = host.querySelector("#xfer-msg");
             if (label) label.textContent = "编号";
-            if (amt) amt.value = String(id);
+            if (max) max.hidden = true;
+            if (amt) {
+              amt.value = String(id);
+              amt.inputMode = "numeric";
+              amt.placeholder = "例如 591";
+            }
             if (msg) msg.textContent = mineListings.includes(id) ? "这张挂单中，先撤单才能转。" : `已填入 #${id}。填接收地址后点签名转出。`;
             host.querySelector("#xfer")?.scrollIntoView({ block: "nearest" });
           }, { signal });

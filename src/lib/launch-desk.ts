@@ -9,13 +9,14 @@ import { watchEnglish } from "@/lib/live-en";
 import { applyDom, bootLang, onLang, setUiLang, t, uiLang } from "@/lib/locale";
 import { connectBrowser, connectInjected, connectKind, currentAccount, currentChain, disconnectWallet, getProvider, onAccount, onChain, onOpenLink, parseChainId, resumeInjected, switchDeskChain, walletLabel } from "@/lib/wallet";
 import { bootGenesis } from "@/lib/genesis-desk";
-import { getTapeCode, getTapeHeld, lookupPunk, lookupTape, tapeImage, type NftMove, type TapeCard, type TapeTrait } from "@/lib/okx-tape";
-import { bidTapeOnSite, bookError, buyTapeOnSite, cancelTapeBid, getTapeBook, listTapeOnSite, takeTapeBid, type BookOrder } from "@/lib/tape-book";
+import { getTapeCode, getTapeHeld, heldTransfers, lookupPunk, lookupTape, lookupWallet, tapeImage, type HeldMove, type NftMove, type TapeCard, type TapeTrait } from "@/lib/okx-tape";
+import { bidTapeOnSite, bookError, buyTapeOnSite, cancelTapeBid, getTapeBook, listTapeOnSite, takeTapeBid, TAPECODE, type BookOrder } from "@/lib/tape-book";
 import { createAbi, factoryCreateData, factoryDeployData, FACTORY } from "@/lib/tape-factory-deploy";
 import { previewPathPrefix } from "@/lib/preview-path-prefix";
 import { TAPE_BEM, TAPE_TOKEN, TAPE_USDT } from "@/lib/tape-pool";
 import { XLAYER_SAFE } from "@/lib/chain-marks";
 import { connectXLayer, txUrl, xRpc } from "@/lib/xlayer";
+import { punkSheet } from "@/lib/circuit-punk";
 import { bootCpunk, cpunkActivity, showPunkCard } from "@/lib/cpunk-desk";
 import { bscRpc, connectBsc } from "@/lib/bsc";
 
@@ -1125,6 +1126,7 @@ export function bootLaunch(host: HTMLElement): () => void {
     usdt: { kind: "erc20" as const, chain: 56 as const, symbol: "USDT", token: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 },
     bnb: { kind: "native" as const, chain: 56 as const, symbol: "BNB", decimals: 18 },
     punk: { kind: "nft" as const, chain: 196 as const, symbol: "Circuit Punk", nft: "0xB5ac1dddc158a639D4499aad2d8F393989D4bD34" },
+    tapecode: { kind: "nft" as const, chain: 196 as const, symbol: "TapeCode", nft: TAPECODE },
   };
   const xferCoin = () => host.querySelector<HTMLButtonElement>("#xfer-coin .on")?.dataset.coin ?? "tape";
   const xferSay = (text: string) => {
@@ -1154,9 +1156,17 @@ export function bootLaunch(host: HTMLElement): () => void {
   const paintXfer = async () => {
     const have = host.querySelector("#xfer-have");
     const label = host.querySelector("#xfer-amt-label");
+    const max = host.querySelector<HTMLButtonElement>("#xfer-max");
+    const amt = host.querySelector<HTMLInputElement>("#xfer-amt");
     const id = xferCoin();
     const row = xferCoins[id as keyof typeof xferCoins];
-    if (label) label.textContent = id === "punk" ? "编号" : "数量";
+    const nft = row?.kind === "nft";
+    if (label) label.textContent = nft ? "编号" : "数量";
+    if (max) max.hidden = nft;
+    if (amt) {
+      amt.inputMode = nft ? "numeric" : "decimal";
+      amt.placeholder = nft ? "例如 591" : "0";
+    }
     const who = currentAccount();
     if (!have) return;
     if (!who || !row) {
@@ -1177,6 +1187,14 @@ export function bootLaunch(host: HTMLElement): () => void {
       if (currentAccount() === who) have.textContent = "这一笔余额没读到。";
     }
   };
+  const fillXferId = (coin: "punk" | "tapecode", id: string) => {
+    host.querySelectorAll<HTMLButtonElement>("#xfer-coin .fbtn").forEach((node) => node.classList.toggle("on", node.dataset.coin === coin));
+    const amt = host.querySelector<HTMLInputElement>("#xfer-amt");
+    if (amt) amt.value = id;
+    void paintXfer();
+    xferSay(`已填入 #${id}。核对接收地址后点签名转出。`);
+    host.querySelector("#xfer")?.scrollIntoView({ block: "nearest" });
+  };
   host.querySelector("#xfer-coin")?.addEventListener("click", (event) => {
     const button = (event.target as HTMLElement).closest("button");
     if (!button) return;
@@ -1196,6 +1214,141 @@ export function bootLaunch(host: HTMLElement): () => void {
     const left = raw > reserve ? raw - reserve : 0n;
     input.value = formatUnits(left, row.decimals);
   })(), opt);
+  type SentRow = { hash: string; chain: 56 | 196; coin: string; symbol: string; amount: string; to: string; at: number; ok: "ok" | "sent" | "fail" };
+  const sentKey = (addr: string) => `tape-xfer:${addr.toLowerCase()}`;
+  const readSent = (addr: string): SentRow[] => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(sentKey(addr)) || "[]") as SentRow[];
+      return Array.isArray(raw) ? raw.filter((row) => row && /^0x[0-9a-fA-F]{64}$/.test(row.hash)) : [];
+    } catch {
+      return [];
+    }
+  };
+  const writeSent = (addr: string, rows: SentRow[]) => {
+    try { localStorage.setItem(sentKey(addr), JSON.stringify(rows.slice(0, 40))); } catch { /* storage full */ }
+  };
+  let logFilter = "all";
+  let logSeq = 0;
+  let chainMoves: HeldMove[] = [];
+  const idsIn = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)]
+    .map((node) => (node.dataset.id || node.textContent || "").replace(/\D/g, ""))
+    .filter((id) => /^[1-9]\d*$/.test(id) && Number(id) <= 10_000)
+    .slice(0, 4);
+  const paintXferLog = () => {
+    const list = host.querySelector("#xfer-log-list");
+    const note = host.querySelector("#xfer-log-note");
+    if (!list) return;
+    const zh = uiLang() === "zh";
+    const who = currentAccount()?.toLowerCase() ?? "";
+    list.replaceChildren();
+    if (!who) {
+      if (note) note.textContent = zh ? "连接钱包后，这里显示你的转账。" : "Connect a wallet to see your transfers.";
+      return;
+    }
+    const sent = readSent(who).filter((row) => logFilter === "all" || row.coin === logFilter);
+    const remote = chainMoves.filter((row) => {
+      if (logFilter === "tapecode") return row.symbol === "TapeCode";
+      if (logFilter === "punk") return row.symbol === "Circuit Punk";
+      return logFilter === "all";
+    });
+    const rows: { at: number; title: string; sub: string; pill: string; tone: string; href: string; state: string }[] = [];
+    for (const row of sent) {
+      const explorer = row.chain === 56 ? `https://bscscan.com/tx/${row.hash}` : `https://www.oklink.com/x-layer/tx/${row.hash}`;
+      rows.push({
+        at: row.at,
+        title: `${row.symbol} ${row.amount}`,
+        sub: `${zh ? "到" : "to"} ${row.to.slice(0, 6)}…${row.to.slice(-4)}`,
+        pill: zh ? "转出" : "Out",
+        tone: "out",
+        href: explorer,
+        state: row.ok === "fail" ? (zh ? "没成功" : "Failed") : row.ok === "sent" ? (zh ? "确认中" : "Pending") : "",
+      });
+    }
+    for (const row of remote) {
+      if (sent.some((item) => item.hash.toLowerCase() === row.tx.toLowerCase())) continue;
+      const inbound = row.to === who;
+      rows.push({
+        at: row.ms || 0,
+        title: `${row.symbol} #${row.tokenId}`,
+        sub: `${row.kind} · ${inbound ? (zh ? "从" : "from") : (zh ? "到" : "to")} ${(inbound ? row.from : row.to).slice(0, 6)}…${(inbound ? row.from : row.to).slice(-4)}`,
+        pill: inbound ? (zh ? "转入" : "In") : (zh ? "转出" : "Out"),
+        tone: inbound ? "in" : "out",
+        href: row.tx ? `https://www.oklink.com/x-layer/tx/${row.tx}` : "",
+        state: "",
+      });
+    }
+    rows.sort((a, b) => b.at - a.at);
+    if (note) {
+      note.textContent = zh
+        ? "货币显示你在这一页转出的记录，点交易号可上链核对。TapeCode 和 Circuit Punk 还会带上欧易记到的转账。"
+        : "Coins show transfers you sent here. The hash opens the explorer. TapeCode and Circuit Punk also include transfers OKX indexed.";
+    }
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = zh ? "还没有转账。上面签名转出后，会马上出现在这里。" : "No transfers yet. One you sign above shows up here.";
+      list.append(empty);
+      return;
+    }
+    for (const row of rows.slice(0, 24)) {
+      const line = document.createElement("div");
+      line.className = "move-row";
+      const pill = document.createElement("b");
+      pill.className = `pill ${row.tone}`;
+      pill.textContent = row.pill;
+      const body = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = row.title;
+      const sub = document.createElement("small");
+      const when = row.at > 1_000_000_000_000
+        ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Singapore", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(row.at))
+        : "";
+      sub.textContent = [row.sub, when, row.state].filter(Boolean).join(" · ");
+      body.append(title, sub);
+      line.append(pill, body);
+      if (row.href) {
+        const link = document.createElement("a");
+        link.href = row.href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = zh ? "查看" : "View";
+        line.append(link);
+      }
+      list.append(line);
+    }
+  };
+  const loadChainMoves = () => {
+    const who = currentAccount();
+    const seq = ++logSeq;
+    if (!who) {
+      chainMoves = [];
+      paintXferLog();
+      return;
+    }
+    const tape = idsIn("#tape-hold-ids");
+    const punk = idsIn("#punk-hold-ids");
+    paintXferLog();
+    if (!tape.length && !punk.length) return;
+    void heldTransfers({ data: { owner: who, tape, punk } }).then((rows) => {
+      if (!alive || seq !== logSeq || currentAccount()?.toLowerCase() !== who.toLowerCase()) return;
+      chainMoves = rows;
+      paintXferLog();
+    }).catch(() => {
+      if (seq === logSeq) paintXferLog();
+    });
+  };
+  let logTimer = 0;
+  const scheduleMoves = () => {
+    window.clearTimeout(logTimer);
+    logTimer = window.setTimeout(() => loadChainMoves(), 350);
+  };
+  host.querySelector("#xfer-log-filter")?.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest("button");
+    if (!button?.dataset.log) return;
+    logFilter = button.dataset.log;
+    host.querySelectorAll<HTMLButtonElement>("#xfer-log-filter .fbtn").forEach((node) => node.classList.toggle("on", node === button));
+    paintXferLog();
+  }, opt);
   let xferBusy = false;
   const xferReceipt = async (chain: 56 | 196, hash: string) => {
     const url = chain === 56 ? "https://bsc.publicnode.com" : "https://rpc.xlayer.tech";
@@ -1314,19 +1467,35 @@ export function bootLaunch(host: HTMLElement): () => void {
       const sent = await sendTx(tx);
       const hash = typeof sent === "string" ? sent : String((sent as { hash?: string } | null)?.hash ?? sent ?? "");
       if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error(hash ? `钱包没有返回交易号：${hash.slice(0, 80)}` : "钱包没有弹出签名。");
+      const sentRow: SentRow = {
+        hash,
+        chain: row.chain,
+        coin: id,
+        symbol: row.symbol,
+        amount: row.kind === "nft" ? `#${rawText}` : `${rawText} ${row.symbol}`,
+        to: dest,
+        at: Date.now(),
+        ok: "sent",
+      };
+      writeSent(payer, [sentRow, ...readSent(payer).filter((item) => item.hash.toLowerCase() !== hash.toLowerCase())]);
+      paintXferLog();
       xferSay("已提交，正在等上链。");
       const mined = await xferReceipt(row.chain, hash);
+      sentRow.ok = mined === "fail" ? "fail" : mined === "ok" ? "ok" : "sent";
+      writeSent(payer, [sentRow, ...readSent(payer).filter((item) => item.hash.toLowerCase() !== hash.toLowerCase())]);
+      paintXferLog();
       xferSay(mined === "fail" ? "这笔没成功，币还在原地址。" : mined === "ok" ? `已转出。${hash}` : `已提交，还在等上链。${hash}`);
       if (mined !== "fail") {
         const amt = host.querySelector<HTMLInputElement>("#xfer-amt");
         if (amt) amt.value = "";
         paintBalances(payer);
         void paintXfer();
+        if (id === "tapecode") paintTapeHold(payer);
       }
     } catch (error) {
       const text = errorText(error);
       xferSay(
-        text === "amount" ? (id === "punk" ? "编号要写成整数。" : "数量要写成大于 0 的数字。")
+        text === "amount" ? (row.kind === "nft" ? "编号要写成整数。" : "数量要写成大于 0 的数字。")
           : text === "owner" ? "这张不在当前钱包里。正在挂单的先撤单，再转。"
             : text === "funds" ? (row.kind === "native" ? "余额不够，还要留一点 gas。" : "余额不够。")
               : tradeError(error),
@@ -1337,8 +1506,15 @@ export function bootLaunch(host: HTMLElement): () => void {
     }
   })(), opt);
   void paintXfer();
-  const stopXfer = onAccount(() => { void paintXfer(); });
+  paintXferLog();
+  const stopXfer = onAccount(() => { void paintXfer(); scheduleMoves(); });
   opt.signal.addEventListener("abort", stopXfer);
+  const logWatch = new MutationObserver(() => scheduleMoves());
+  const tapeIds = host.querySelector("#tape-hold-ids");
+  const punkIds = host.querySelector("#punk-hold-ids");
+  if (tapeIds) logWatch.observe(tapeIds, { childList: true });
+  if (punkIds) logWatch.observe(punkIds, { childList: true });
+  opt.signal.addEventListener("abort", () => logWatch.disconnect());
 
   const paintIdentity = (address: string | null) => {
     const nick = address ? nickOf(address, readNicks()) : "";
@@ -3929,14 +4105,16 @@ export function bootLaunch(host: HTMLElement): () => void {
   };
   paintTapeHold = (address) => {
     const box = host.querySelector("#tape-hold");
+    const idsBox = host.querySelector("#tape-hold-ids");
     const note = host.querySelector("#tape-hold-note");
     const count = host.querySelector("#bal-tape");
     if (!box) return;
     const zh = uiLang() === "zh";
     if (!address) {
       if (count) count.textContent = "—";
-      if (note) note.textContent = zh ? "连接钱包后显示你持有的 TapeCode-Test1。点开可以在本站挂出，也可以买下别人挂在这里的。" : "Connect a wallet to see your TapeCode-Test1 and list them here.";
+      if (note) note.textContent = zh ? "连接钱包后显示你持有的 TapeCode-Test1。点编号可以转出，点卡片可以挂出。" : "Connect a wallet to see your TapeCode-Test1. A number fills the transfer. A card lists it.";
       box.replaceChildren();
+      idsBox?.replaceChildren();
       return;
     }
     if (count) count.textContent = "…";
@@ -3952,14 +4130,21 @@ export function bootLaunch(host: HTMLElement): () => void {
       const orders = new Map(book.map((row) => [row.tokenId, row]));
       if (count) count.textContent = String(held.chain ?? held.cards.length);
       box.replaceChildren();
+      idsBox?.replaceChildren();
       if (note) {
         if (!held.ok && !held.cards.length && held.chain == null) note.textContent = zh ? "这次没读到持仓。过一会儿再打开资产页。" : "Holdings did not load.";
         else if (!held.cards.length && (held.chain ?? 0) === 0) note.textContent = zh ? "这个钱包里还没有 TapeCode-Test1。" : "This wallet holds no TapeCode-Test1.";
-        else if (held.chain != null && held.chain !== held.cards.length) note.textContent = zh ? `链上有 ${held.chain} 张，欧易索引到 ${held.cards.length} 张。没列出来的用上方查编号。点开已列出的就能挂出。` : `On-chain ${held.chain}, indexed ${held.cards.length}.`;
-        else note.textContent = zh ? `欧易索引到 ${held.cards.length} 张。点开后填写 OKB 价格，就可以挂到本站。` : `${held.cards.length} indexed. Open one to list it for OKB.`;
+        else if (held.chain != null && held.chain !== held.cards.length) note.textContent = zh ? `链上有 ${held.chain} 张，欧易索引到 ${held.cards.length} 张。点编号转出，点卡片挂出。` : `On-chain ${held.chain}, indexed ${held.cards.length}.`;
+        else note.textContent = zh ? `欧易索引到 ${held.cards.length} 张。点编号转出，点卡片挂出。` : `${held.cards.length} indexed. Tap a number to transfer, or a card to list.`;
       }
       const sorted = [...held.cards].sort((a, b) => Number(a.tokenId) - Number(b.tokenId));
       for (const card of sorted) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.dataset.id = card.tokenId;
+        chip.textContent = `#${card.tokenId}`;
+        chip.addEventListener("click", () => fillXferId("tapecode", card.tokenId));
+        idsBox?.append(chip);
         const order = orders.get(card.tokenId);
         const orderPrice = order ? `${Number(order.price) / 1e18} OKB` : "";
         box.append(holdCard(card, orderPrice));
@@ -3992,8 +4177,7 @@ export function bootLaunch(host: HTMLElement): () => void {
       });
     }, opt);
   });
-  const runFind = () => {
-    const id = Math.floor(Number(host.querySelector<HTMLInputElement>("#find-id")?.value ?? ""));
+  const showWallet = (who: string) => {
     const seq = ++findSeq;
     const name = host.querySelector("#find-name");
     const own = host.querySelector("#find-own");
@@ -4002,9 +4186,152 @@ export function bootLaunch(host: HTMLElement): () => void {
     const trade = host.querySelector<HTMLButtonElement>("#find-trade");
     const copy = host.querySelector<HTMLButtonElement>("#find-copy");
     const sheet = host.querySelector<HTMLElement>("#find-sheet");
+    const hits = host.querySelector<HTMLElement>("#find-hits");
+    const ledger = host.querySelector<HTMLElement>("#find-moves");
+    const zh = uiLang() === "zh";
+    findOwner = who;
+    findToken = "";
+    if (sheet) sheet.hidden = false;
+    if (trade) trade.hidden = true;
+    if (copy) copy.hidden = false;
+    if (art) {
+      art.hidden = true;
+      art.removeAttribute("src");
+    }
+    host.querySelector("#find-traits")?.replaceChildren();
+    if (ledger) {
+      ledger.hidden = true;
+      ledger.replaceChildren();
+    }
+    if (name) name.textContent = zh ? "这个地址的藏品" : "Held by this address";
+    if (own) own.textContent = who;
+    if (msg) msg.textContent = "";
+    if (hits) {
+      hits.hidden = false;
+      hits.replaceChildren();
+      const wait = document.createElement("p");
+      wait.className = "empty calc";
+      wait.textContent = zh ? "正在读取 TapeCode-Test1 和 Circuit Punk…" : "Reading TapeCode-Test1 and Circuit Punk…";
+      hits.append(wait);
+    }
+    const openHit = (kind: "tape" | "punk", id: string) => {
+      findKind = kind;
+      host.querySelectorAll<HTMLButtonElement>("#find-kind button").forEach((button) => {
+        button.classList.toggle("on", button.dataset.kind === kind);
+      });
+      const input = host.querySelector<HTMLInputElement>("#find-id");
+      if (input) input.value = id;
+      runFind();
+    };
+    void (async () => {
+      try {
+        const look = await lookupWallet({ data: { owner: who } });
+        if (!alive || seq !== findSeq || !hits) return;
+        hits.replaceChildren();
+        const tapeNote = look.tapeChain == null && !look.tape.length
+          ? (zh ? "TapeCode 这次没读到。再点一次计算。" : "TapeCode did not load. Look up again.")
+          : !look.tape.length && look.tapeChain === 0
+          ? (zh ? "这个地址没有 TapeCode-Test1。" : "No TapeCode-Test1 here.")
+          : look.tapeChain != null && look.tapeChain !== look.tape.length
+            ? (zh ? `链上 ${look.tapeChain} 张，欧易索引到 ${look.tape.length} 张。没列出来的用编号再查。` : `On-chain ${look.tapeChain}, indexed ${look.tape.length}. Look up the rest by number.`)
+            : (zh ? `${look.tape.length} 张。点开看属性和流水。` : `${look.tape.length}. Open one for traits and history.`);
+        const punkGap = look.punkChain != null && look.punkIds.length > look.punkChain
+          ? (zh ? `另有 ${look.punkIds.length - look.punkChain} 张只在欧易索引里。` : `${look.punkIds.length - look.punkChain} more are only in the OKX index.`)
+          : "";
+        const punkNote = !look.punkComplete
+          ? (zh ? `链上 ${look.punkChain ?? "—"} 张，这次读到 ${look.punkIds.length} 张。再点一次计算。` : `On-chain ${look.punkChain ?? "—"}, read ${look.punkIds.length} this time. Look up again.`)
+          : !look.punkIds.length
+            ? (zh ? "这个地址没有 Circuit Punk。" : "No Circuit Punk here.")
+            : (zh ? `链上 ${look.punkChain ?? look.punkIds.length} 张，列出 ${look.punkIds.length} 张。${punkGap}点开看属性和流水。` : `On-chain ${look.punkChain ?? look.punkIds.length}, showing ${look.punkIds.length}. ${punkGap}Open one for traits and history.`);
+        const section = (title: string, note: string, cards: HTMLElement[]) => {
+          const heading = document.createElement("h4");
+          heading.textContent = title;
+          const line = document.createElement("p");
+          line.className = "empty";
+          line.textContent = note;
+          hits.append(heading, line);
+          if (!cards.length) return;
+          const grid = document.createElement("div");
+          grid.className = "hold-grid";
+          for (const card of cards) grid.append(card);
+          hits.append(grid);
+        };
+        const tapeCards = look.tape.map((card) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "tape-card";
+          const face = document.createElement("div");
+          face.className = "face";
+          const img = document.createElement("img");
+          img.alt = card.name || `TapeCode #${card.tokenId}`;
+          img.src = tapeImage(card.image || card.thumb || "");
+          face.append(img);
+          const meta = document.createElement("div");
+          meta.className = "px";
+          const title = document.createElement("b");
+          title.textContent = `TapeCode #${card.tokenId}`;
+          const sub = document.createElement("span");
+          sub.textContent = card.price ? `${card.price} OKB` : (zh ? "未标价" : "Unpriced");
+          meta.append(title, sub);
+          button.append(face, meta);
+          button.addEventListener("click", () => openHit("tape", card.tokenId));
+          return button;
+        });
+        const punkCards = look.punkIds.map((id) => {
+          const info = punkSheet(id);
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "tape-card";
+          const face = document.createElement("div");
+          face.className = "face";
+          const img = document.createElement("img");
+          img.alt = `Circuit Punk #${id}`;
+          img.src = `/api/circuit-punk/${id}.png?v=3`;
+          face.append(img);
+          const meta = document.createElement("div");
+          meta.className = "px";
+          const title = document.createElement("b");
+          title.textContent = `Circuit Punk #${id}`;
+          const sub = document.createElement("span");
+          sub.textContent = `${info.tier} · ${zh ? "第" : "#"}${info.rank}`;
+          meta.append(title, sub);
+          button.append(face, meta);
+          button.addEventListener("click", () => openHit("punk", String(id)));
+          return button;
+        });
+        section("TapeCode-Test1", tapeNote, tapeCards);
+        section("Circuit Punk", punkNote, punkCards);
+        if (msg && !look.ok) msg.textContent = look.error;
+      } catch {
+        if (!alive || seq !== findSeq) return;
+        if (msg) msg.textContent = zh ? "这次没查到这个地址。再点一次计算。" : "This address did not load. Look up again.";
+        if (hits) hits.replaceChildren();
+      }
+    })();
+  };
+  const runFind = () => {
+    const raw = host.querySelector<HTMLInputElement>("#find-id")?.value.trim() ?? "";
+    if (/^0x[a-fA-F0-9]{40}$/.test(raw)) {
+      showWallet(raw);
+      return;
+    }
+    const id = Math.floor(Number(raw));
+    const seq = ++findSeq;
+    const name = host.querySelector("#find-name");
+    const own = host.querySelector("#find-own");
+    const msg = host.querySelector("#find-msg");
+    const art = host.querySelector<HTMLImageElement>("#find-art");
+    const trade = host.querySelector<HTMLButtonElement>("#find-trade");
+    const copy = host.querySelector<HTMLButtonElement>("#find-copy");
+    const sheet = host.querySelector<HTMLElement>("#find-sheet");
+    const hits = host.querySelector<HTMLElement>("#find-hits");
     findOwner = "";
     findToken = "";
     if (sheet) sheet.hidden = false;
+    if (hits) {
+      hits.hidden = true;
+      hits.replaceChildren();
+    }
     if (trade) trade.hidden = true;
     if (copy) copy.hidden = true;
     if (art) {
@@ -4013,13 +4340,14 @@ export function bootLaunch(host: HTMLElement): () => void {
       art.removeAttribute("src");
     }
     host.querySelector("#find-traits")?.replaceChildren();
-    const ledger = host.querySelector("#find-moves");
+    const ledger = host.querySelector<HTMLElement>("#find-moves");
+    if (ledger) ledger.hidden = false;
     const zh = uiLang() === "zh";
     const miss = zh ? "这次没把流水算完。再点一次计算。" : "The log did not finish. Calculate again.";
     if (!Number.isInteger(id) || id < 1 || id > 10_000) {
-      if (name) name.textContent = zh ? "查编号" : "Look up";
+      if (name) name.textContent = zh ? "查编号 / 地址" : "ID or address";
       if (own) own.textContent = "";
-      if (msg) msg.textContent = zh ? "编号要在 1 到 10000。" : "Use a number from 1 to 10000.";
+      if (msg) msg.textContent = zh ? "输入 1 到 10000 的编号，或 0x 开头的地址。" : "Use a number from 1 to 10000, or a 0x address.";
       paintLedger(ledger, [], "");
       return;
     }

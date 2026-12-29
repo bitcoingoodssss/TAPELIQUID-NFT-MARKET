@@ -23,8 +23,8 @@ async function ownersOf(ids: number[]): Promise<(string | null)[]> {
   return decoded.map((row) => (row.success && row.returnData.length >= 66 ? `0x${row.returnData.slice(-40)}`.toLowerCase() : null));
 }
 
-/** Same holder scan as readCpunkWallet. Only the ids are returned. */
-export async function readHeldPunks(address: `0x${string}`): Promise<number[]> {
+/** Ids this wallet holds. Stops once the chain balance is found, or when time runs out. */
+export async function readHeldPunks(address: `0x${string}`, ms = 60_000): Promise<{ ids: number[]; complete: boolean }> {
   const key = address.toLowerCase();
   const [count, pub, reserve] = await Promise.all([
     client.readContract({ address: CPUNK, abi: coinAbi, functionName: "balanceOf", args: [address] }),
@@ -33,7 +33,7 @@ export async function readHeldPunks(address: `0x${string}`): Promise<number[]> {
   ]);
   const want = Number(count);
   const ids: number[] = [];
-  if (want <= 0) return ids;
+  if (want <= 0) return { ids, complete: true };
   const seen = new Set<number>();
   const bands: number[] = [];
   const push = (id: number) => {
@@ -54,12 +54,15 @@ export async function readHeldPunks(address: `0x${string}`): Promise<number[]> {
       try {
         return await ownersOf(slice);
       } catch {
-        await new Promise((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
+        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
       }
     }
     throw new Error("ids");
   };
-  for (let index = 0; index < bands.length && ids.length < want; index += 400) {
+  const deadline = Date.now() + ms;
+  let index = 0;
+  for (; index < bands.length && ids.length < want; index += 400) {
+    if (Date.now() > deadline) break;
     const wave = [0, 1, 2, 3, 4].map((slot) => bands.slice(index + slot * 80, index + (slot + 1) * 80)).filter((slice) => slice.length);
     const rows = await Promise.all(wave.map((slice) => take(slice)));
     rows.forEach((owners, slot) => {
@@ -69,5 +72,5 @@ export async function readHeldPunks(address: `0x${string}`): Promise<number[]> {
     });
     ids.sort((a, b) => a - b);
   }
-  return ids;
+  return { ids, complete: ids.length >= want || index >= bands.length };
 }

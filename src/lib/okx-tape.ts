@@ -4,6 +4,7 @@ import { decodeFunctionResult, encodeFunctionData, parseAbi } from "viem";
 const CONTRACT = "0x0e91460d6823c711643e650a9a4c0cc21de41614";
 const CPUNK = "0xB5ac1dddc158a639D4499aad2d8F393989D4bD34";
 const PROJECT = 20687112;
+const CPUNK_PROJECT = 20699704;
 const PAGE = "https://web3.okx.com/nft/collection/xlayer/tapecode-test1";
 const MARKET = "https://web3.okx.com/priapi/v1/nft/secondary/market";
 const RPC = "https://rpc.xlayer.tech";
@@ -121,10 +122,11 @@ type Item = {
   openRarity?: { rank?: number | null }[] | null;
 };
 
-async function market(input: string | { cursor?: string; owner?: string; name?: string; size?: number } = ""): Promise<{ list: Item[]; cursor: string; total: number | null }> {
+async function market(input: string | { cursor?: string; owner?: string; name?: string; size?: number; project?: number } = ""): Promise<{ list: Item[]; cursor: string; total: number | null }> {
   const query = typeof input === "string" ? { cursor: input } : input;
   const owner = query.owner && /^0x[a-fA-F0-9]{40}$/.test(query.owner) ? query.owner : "";
   const name = (query.name ?? "").replace(/[^\d]/g, "").slice(0, 6);
+  const project = typeof input === "string" ? PROJECT : input.project ?? PROJECT;
   const res = await fetch(MARKET, {
     method: "POST",
     headers: {
@@ -141,7 +143,7 @@ async function market(input: string | { cursor?: string; owner?: string; name?: 
       sortBy: "makeOrderUsd",
       ownerAddressIn: owner ? [owner] : [],
       contentTypes: [],
-      projectIn: [PROJECT],
+      projectIn: [project],
       pageNum: 1,
       pageSize: query.size && query.size > 0 && query.size <= 20 ? query.size : PAGE_SIZE,
       cursor: query.cursor ?? "",
@@ -500,11 +502,11 @@ type ActRow = {
   txId?: string;
 };
 
-async function activityOf(contract: string, tokenId: string, project?: number): Promise<NftMove[] | null> {
+async function historyPages(contract: string, tokenId: string, project: number | undefined, pages: number): Promise<ActRow[] | null> {
   const rows: ActRow[] = [];
   let cursor = "";
   try {
-    for (let page = 0; page < 3; page += 1) {
+    for (let page = 0; page < pages; page += 1) {
       const url = new URL("https://web3.okx.com/priapi/v1/nft/trading/v2/history");
       url.searchParams.set("chain", "196");
       url.searchParams.set("contractAddress", contract);
@@ -522,19 +524,69 @@ async function activityOf(contract: string, tokenId: string, project?: number): 
         },
         signal: AbortSignal.timeout(12_000),
       });
-      if (!res.ok) return rows.length ? rows.flatMap(actMove) : null;
+      if (!res.ok) return rows.length ? rows : null;
       const body = (await res.json()) as { code?: number; data?: { data?: ActRow[]; cursor?: string; next?: boolean } };
-      if (body.code !== 0 || !body.data) return rows.length ? rows.flatMap(actMove) : null;
-      const list = body.data.data ?? [];
-      rows.push(...list);
+      if (body.code !== 0 || !body.data) return rows.length ? rows : null;
+      rows.push(...(body.data.data ?? []));
       if (!body.data.next || !body.data.cursor || body.data.cursor === cursor) break;
       cursor = body.data.cursor;
     }
-    return rows.flatMap(actMove);
+    return rows;
   } catch {
-    return rows.length ? rows.flatMap(actMove) : null;
+    return rows.length ? rows : null;
   }
 }
+
+async function activityOf(contract: string, tokenId: string, project?: number): Promise<NftMove[] | null> {
+  const rows = await historyPages(contract, tokenId, project, 3);
+  return rows ? rows.flatMap(actMove) : null;
+}
+
+export type HeldMove = {
+  symbol: "TapeCode" | "Circuit Punk";
+  tokenId: string;
+  kind: string;
+  from: string;
+  to: string;
+  ms: number;
+  tx: string;
+};
+
+function cleanHeld(input: { owner?: string; tape?: string[]; punk?: string[] } | undefined) {
+  const owner = typeof input?.owner === "string" && /^0x[a-fA-F0-9]{40}$/.test(input.owner.trim()) ? input.owner.trim().toLowerCase() : "";
+  const ids = (list: string[] | undefined) => [...new Set((list ?? []).map((id) => String(Math.floor(Number(id)))).filter((id) => /^[1-9]\d*$/.test(id) && Number(id) <= 10_000))].slice(0, 4);
+  return { owner, tape: ids(input?.tape), punk: ids(input?.punk) };
+}
+
+export const heldTransfers = createServerFn({ method: "POST" })
+  .validator(cleanHeld)
+  .handler(async ({ data }): Promise<HeldMove[]> => {
+    if (!data.owner) return [];
+    const jobs = [
+      ...data.tape.map((id) => ({ symbol: "TapeCode" as const, id, project: PROJECT })),
+      ...data.punk.map((id) => ({ symbol: "Circuit Punk" as const, id, project: id ? CPUNK_PROJECT : undefined })),
+    ];
+    const packs = await Promise.all(jobs.map(async (job) => {
+      const contract = job.symbol === "TapeCode" ? CONTRACT : CPUNK;
+      const rows = await historyPages(contract, job.id, job.project, 1);
+      return (rows ?? []).flatMap((row) => {
+        const tagged = actKind(Number(row.type), Boolean(row.expired));
+        if (tagged.lane !== "transfer") return [];
+        const from = (row.from || "").toLowerCase();
+        const to = (row.to || "").toLowerCase();
+        if (from !== data.owner && to !== data.owner) return [];
+        const tx = typeof row.txId === "string" && /^0x[a-fA-F0-9]{64}$/.test(row.txId) ? row.txId : "";
+        return [{ symbol: job.symbol, tokenId: job.id, kind: tagged.kind, from, to, ms: Number(row.createOn) || 0, tx }];
+      });
+    }));
+    const seen = new Set<string>();
+    return packs.flat().filter((row) => {
+      const key = `${row.tx}:${row.tokenId}:${row.kind}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  });
 
 function actMove(row: ActRow): NftMove[] {
   const type = Number(row.type);
@@ -575,6 +627,75 @@ function cleanId(input: { id?: number } | undefined): { id: number } {
   if (!Number.isInteger(id) || id < 1 || id > 10_000) return { id: 0 };
   return { id };
 }
+
+export type WalletLook = {
+  ok: boolean;
+  error: string;
+  tapeChain: number | null;
+  punkChain: number | null;
+  tape: TapeCard[];
+  punkIds: number[];
+  punkComplete: boolean;
+};
+
+function cleanOwner(input: { owner?: string } | undefined): { owner: string } {
+  const owner = typeof input?.owner === "string" ? input.owner.trim() : "";
+  return { owner: /^0x[a-fA-F0-9]{40}$/.test(owner) ? owner : "" };
+}
+
+async function ownedItems(owner: string, project: number): Promise<Item[]> {
+  const items: Item[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
+  for (let page = 0; page < 4; page += 1) {
+    const next = await market({ cursor, owner, project, size: 20 });
+    for (const row of next.list) {
+      if (!row.tokenId || seen.has(String(row.tokenId))) continue;
+      seen.add(String(row.tokenId));
+      items.push(row);
+    }
+    if (!next.cursor || next.cursor === cursor || next.list.length < 20) break;
+    cursor = next.cursor;
+  }
+  return items;
+}
+
+export const lookupWallet = createServerFn({ method: "POST" })
+  .validator(cleanOwner)
+  .handler(async ({ data }): Promise<WalletLook> => {
+    if (!data.owner) {
+      return { ok: false, error: "地址要是 0x 开头的 42 位。", tapeChain: null, punkChain: null, tape: [], punkIds: [], punkComplete: false };
+    }
+    const owner = data.owner;
+    const [tapeChain, punkChain, tapeItems, punkHeld, punkListed] = await Promise.all([
+      balanceOf(owner).catch(() => null),
+      ethCall(CPUNK, `0x70a08231${owner.toLowerCase().slice(2).padStart(64, "0")}`)
+        .then((raw) => {
+          if (!raw) return null;
+          const count = Number(BigInt(raw));
+          return Number.isFinite(count) ? count : null;
+        })
+        .catch(() => null),
+      ownedItems(owner, PROJECT).catch(() => [] as Item[]),
+      import("@/lib/cpunk-held").then((mod) => mod.readHeldPunks(owner as `0x${string}`, 20_000)).catch(() => null),
+      ownedItems(owner, CPUNK_PROJECT).catch(() => [] as Item[]),
+    ]);
+    const punkIds = new Set<number>(punkHeld?.ids ?? []);
+    for (const row of punkListed) {
+      const n = Math.floor(Number(row.tokenId));
+      if (n >= 1 && n <= 10_000) punkIds.add(n);
+    }
+    const shown = [...punkIds].sort((a, b) => a - b).slice(0, 80);
+    return {
+      ok: true,
+      error: "",
+      tapeChain,
+      punkChain,
+      tape: cardsOf(tapeItems).sort((a, b) => Number(a.tokenId) - Number(b.tokenId)).slice(0, 80),
+      punkIds: shown,
+      punkComplete: punkHeld != null && punkHeld.complete && punkIds.size <= 80,
+    };
+  });
 
 export const getTapeHeld = createServerFn({ method: "POST" })
   .validator((input: { owner?: string } | undefined) => {

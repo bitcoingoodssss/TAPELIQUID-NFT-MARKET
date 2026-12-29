@@ -76,7 +76,9 @@ export function FeePass({ account, zh }: { account: string | null; zh: boolean }
       }
       if (!signature) throw last instanceof Error ? last : new Error("signer");
       setNote(zh ? "正在读这个钱包持有的编号。" : "Reading the numbers this wallet holds.");
-      const ids = await readHeldPunks(from);
+      const held = await readHeldPunks(from);
+      if (!held.complete) throw new Error("ids");
+      const ids = held.ids;
       setReady({ card: bestHeld(ids), ids });
       setNote("");
     } catch (err) {

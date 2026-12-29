@@ -183,7 +183,11 @@ a.nav-item { text-decoration: none; }
 .id-finder .seg button { background: transparent; border: 0; color: inherit; height: 36px; font-size: 12px; }
 #find-own { overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 8px; }
 #find-art { width: 100%; max-height: 132px; object-fit: contain; border-radius: 12px; background: #0e141c; margin-bottom: 8px; }
-#find-art[hidden] { display: none !important; }
+#find-art[hidden], #find-moves[hidden], #xfer-max[hidden] { display: none !important; }
+#find-hits[hidden] { display: none !important; }
+#find-hits { display: grid; gap: 4px; margin: 8px 0 4px; }
+#find-hits h4 { margin: 8px 0 0; font-size: 13px; }
+#find-hits .empty { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
 #find-sheet .sheet-card { width: min(720px, 100%); max-height: min(860px, calc(100dvh - 24px)); }
 .ledger { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 12px; }
 .ledger section { min-width: 0; border: 1px solid var(--line); border-top: 2px solid var(--gold); border-radius: 14px; background: var(--soft); padding: 8px 10px 6px; }
@@ -1037,6 +1041,23 @@ td.right, th.right { text-align: right; }
   font-size: 16px;
 }
 .xfer .hint { text-align: left; }
+.move-feed {
+  margin: 0 0 18px;
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--gold);
+  border-radius: 16px;
+  background: var(--card);
+  padding: 14px;
+}
+.move-feed h3 { margin: 0; font-size: 16px; }
+.move-feed .empty { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.move-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.move-row strong { display: block; font-size: 14px; }
+.move-row small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.move-row .pill { border-radius: 999px; padding: 3px 8px; font-size: 11px; }
+.move-row .pill.out { background: #7c2d12; color: #fed7aa; }
+.move-row .pill.in { background: #14532d; color: #bbf7d0; }
+.move-row a { color: var(--blue); font-weight: 700; font-size: 12px; }
 .xfer .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 13px; font-weight: 600; }
 .xfer .check input { width: 16px; height: 16px; margin-top: 2px; }
 .form {
@@ -2017,12 +2038,12 @@ tbody tr:hover { background: var(--soft); }
     </div>
   </header>
   <form class="id-finder" id="id-finder">
-    <b>查编号</b>
+    <b>查编号 / 地址</b>
     <div class="seg" id="find-kind">
       <button type="button" class="on" data-kind="tape">TapeCode</button>
       <button type="button" data-kind="punk">Circuit Punk</button>
     </div>
-    <input id="find-id" inputmode="numeric" placeholder="输入编号，例如 591" maxlength="5" autocomplete="off">
+    <input id="find-id" placeholder="输入编号或地址" maxlength="42" autocomplete="off" spellcheck="false">
     <button class="chip on" id="find-go" type="submit">计算</button>
   </form>
 
@@ -2617,6 +2638,7 @@ tbody tr:hover { background: var(--soft); }
             <button type="button" class="fbtn" data-coin="usdt">USDT</button>
             <button type="button" class="fbtn" data-coin="bnb">BNB</button>
             <button type="button" class="fbtn" data-coin="punk">Circuit Punk</button>
+            <button type="button" class="fbtn" data-coin="tapecode">TapeCode</button>
           </div>
           <p class="hint" id="xfer-have">连接钱包后显示可转余额。</p>
           <label id="xfer-amt-label">数量</label>
@@ -2627,12 +2649,30 @@ tbody tr:hover { background: var(--soft); }
           <button class="buy" id="xfer-go" type="button">签名转出</button>
           <p class="hint" id="xfer-msg"></p>
         </div>
+        <div class="move-feed" id="xfer-log">
+          <h3>转账动态</h3>
+          <p class="hint" id="xfer-log-note">连接钱包后，这里显示你的转账。</p>
+          <div class="art-picks" id="xfer-log-filter">
+            <button type="button" class="fbtn on" data-log="all">全部</button>
+            <button type="button" class="fbtn" data-log="tapecode">TapeCode</button>
+            <button type="button" class="fbtn" data-log="punk">Circuit Punk</button>
+            <button type="button" class="fbtn" data-log="tape">TAPE</button>
+            <button type="button" class="fbtn" data-log="xbem">BEM</button>
+            <button type="button" class="fbtn" data-log="okb">OKB</button>
+            <button type="button" class="fbtn" data-log="usdt0">USDT0</button>
+            <button type="button" class="fbtn" data-log="bem">BSC BEM</button>
+            <button type="button" class="fbtn" data-log="usdt">USDT</button>
+            <button type="button" class="fbtn" data-log="bnb">BNB</button>
+          </div>
+          <div id="xfer-log-list"></div>
+        </div>
         <h3 style="font-size:16px;margin:4px 8px 8px">我的 Circuit Punk</h3>
         <p class="sub" id="punk-hold-note"></p>
         <div class="hold-ids" id="punk-hold-ids"></div>
         <div class="hold-grid" id="punk-hold"></div>
         <h3 style="font-size:16px;margin:4px 8px 8px">我的 TapeCode-Test1</h3>
-        <p class="sub" id="tape-hold-note">连接钱包后显示你持有的 TapeCode-Test1。点开可以在本站挂出，也可以买下别人挂在这里的。</p>
+        <p class="sub" id="tape-hold-note">连接钱包后显示你持有的 TapeCode-Test1。点编号可以转出，点卡片可以挂出。</p>
+        <div class="hold-ids" id="tape-hold-ids"></div>
         <div class="hold-grid" id="tape-hold"></div>
         <h3 data-i18n="holdings" style="font-size:16px;margin:4px 8px 8px">链上资产</h3>
         <div class="wallet-balances" id="wallet-balances"></div>
@@ -2718,6 +2758,7 @@ tbody tr:hover { background: var(--soft); }
     <img id="find-art" alt="" hidden>
     <h3 id="find-name">查编号</h3>
     <p id="find-own"></p>
+    <div id="find-hits" hidden></div>
     <button class="buy" id="find-trade" type="button" hidden>去买卖</button>
     <button class="buy ghost" id="find-copy" type="button" hidden>复制持有人</button>
     <div class="ledger" id="find-moves"></div>
